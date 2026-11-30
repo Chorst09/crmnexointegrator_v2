@@ -18,7 +18,7 @@ function createAnalysisJobs({ now = Date.now, ttl = 30 * 60 * 1000, maxRunning =
       const job = { owner, status: 'running', createdAt: now() };
       jobs.set(id, job);
       setImmediate(async () => {
-        try { job.result = await work(); job.status = 'done'; }
+        try { job.result = await work(message => { job.message = String(message).slice(0, 240); }); job.status = 'done'; }
         catch (error) { job.error = error.message || 'Falha ao analisar os documentos.'; job.status = 'error'; }
       });
       return id;
@@ -27,7 +27,7 @@ function createAnalysisJobs({ now = Date.now, ttl = 30 * 60 * 1000, maxRunning =
       cleanup();
       const job = jobs.get(id);
       if (!job || job.owner !== owner) return null;
-      return { status: job.status, ...(job.result || {}), ...(job.error ? { error: job.error } : {}) };
+      return { status: job.status, ...(job.message ? { message: job.message } : {}), ...(job.result || {}), ...(job.error ? { error: job.error } : {}) };
     }
   };
 }

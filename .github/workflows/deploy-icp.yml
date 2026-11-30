@@ -4,7 +4,14 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
   workflow_dispatch:
+
+concurrency:
+  group: nexos-icp-production
+  cancel-in-progress: false
 
 env:
   REMOTE_REPO: /opt/nexos-icp-github
@@ -34,119 +41,9 @@ jobs:
       - name: Deploy to VPS
         run: |
           ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} << 'ENDSSH'
-            set -e
-
-            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            echo "🚀 NEXOS CRM Deploy Started"
-            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-            # Pull latest code
+            set -Eeuo pipefail
             cd /opt/nexos-icp-github
-            echo "→ Pulling latest code..."
-            git fetch origin main
-            git reset --hard origin/main
-            COMMIT=$(git rev-parse --short HEAD)
-            echo "✓ Code updated to $COMMIT"
-
-            # Build Docker image
-            RELEASE="$(date -u +%Y%m%dT%H%M%SZ)-$COMMIT-$RANDOM"
-            IMAGE_TAG="nexos-icp:$RELEASE"
-            echo "→ Building Docker image: $IMAGE_TAG"
-            docker build --target runtime -f Dockerfile.icp -t "$IMAGE_TAG" . > /tmp/build.log 2>&1 || {
-              echo "✗ Build failed:"
-              tail -50 /tmp/build.log
-              exit 1
-            }
-            echo "✓ Image built"
-
-            # Stop current container
-            if docker ps -q -f name=nexos-icp | grep -q .; then
-              echo "→ Stopping current container..."
-              docker rename nexos-icp "nexos-icp-backup-$RELEASE" 2>/dev/null || true
-              docker stop "nexos-icp-backup-$RELEASE" 2>/dev/null || true
-              echo "nexos-icp-backup-$RELEASE" > /opt/nexos-icp-config/previous-container
-              echo "✓ Current container stopped"
-            fi
-
-            # Start new container
-            echo "→ Starting new container..."
-            docker run -d \
-              --name nexos-icp \
-              --label com.integrator.app=nexos-icp \
-              --restart unless-stopped \
-              --network icontainer-network \
-              --env-file /opt/nexos-icp-config/app.env \
-              -e NODE_ENV=production \
-              -p 127.0.0.1:3015:3000 \
-              --mount type=volume,src=nexos-icp-uploads,dst=/app/apps/api/uploads \
-              --mount type=volume,src=nexos-icp-attachments,dst=/app/apps/attachments/editais \
-              "$IMAGE_TAG" > /dev/null
-            echo "✓ Container started"
-
-            # Health check
-            echo "→ Waiting for health check..."
-            for i in $(seq 1 60); do
-              HEALTH=$(docker inspect -f '{{.State.Health.Status}}' nexos-icp 2>/dev/null || echo "starting")
-              if [ "$HEALTH" = "healthy" ]; then
-                echo "✓ Container healthy"
-                break
-              fi
-              if [ "$HEALTH" = "unhealthy" ]; then
-                echo "✗ Container unhealthy"
-                docker logs nexos-icp --tail 50
-                exit 1
-              fi
-              if [ "$i" = "60" ]; then
-                echo "✗ Health check timeout"
-                docker logs nexos-icp --tail 50
-                exit 1
-              fi
-              sleep 2
-            done
-
-            # Test endpoint
-            echo "→ Testing endpoint..."
-            curl -sf http://127.0.0.1:3015/api/health > /dev/null || {
-              echo "✗ Health endpoint failed"
-              docker logs nexos-icp --tail 50
-              exit 1
-            }
-            echo "✓ Endpoint responding"
-
-            # Cleanup old backup container
-            if [ -f /opt/nexos-icp-config/previous-container ]; then
-              prev=$(cat /opt/nexos-icp-config/previous-container)
-              docker rm "$prev" 2>/dev/null || true
-            fi
-
-            # Keep only last 5 images
-            docker images --format "{{.Repository}}:{{.Tag}}" | grep "^nexos-icp:" | tail -n +6 | xargs -r docker rmi 2>/dev/null || true
-
-            echo "$RELEASE" > /opt/nexos-icp-config/current-release
-
-            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            echo "✅ Deploy Completed Successfully"
-            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            echo "Release: $RELEASE"
-            echo "Commit:  $COMMIT"
-            echo "URL:     https://nexos.chorstconsult.com.br"
-            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            test -z "$(git status --porcelain)"
+            git pull --ff-only origin main
+            bash deploy/icp/deploy.sh
           ENDSSH
-
-      - name: Rollback on failure
-        if: failure()
-        run: |
-          echo "⚠️ Deploy failed — attempting rollback..."
-          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} << 'ENDSSH'
-            if [ -f /opt/nexos-icp-config/previous-container ]; then
-              prev=$(cat /opt/nexos-icp-config/previous-container)
-              docker stop nexos-icp 2>/dev/null || true
-              docker rm nexos-icp 2>/dev/null || true
-              docker rename "$prev" nexos-icp 2>/dev/null || true
-              docker start nexos-icp 2>/dev/null || true
-              echo "✓ Rollback completed"
-            else
-              echo "No previous container for rollback"
-            fi
-          ENDSSH
-          echo "::error::Deploy failed. Previous version restored if available."

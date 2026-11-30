@@ -135,6 +135,7 @@ export const AnaliseTRPage: React.FC<AnaliseTRPageProps> = ({
   const [searchWeb, setSearchWeb] = useState<boolean>(true);
   const [customNotes, setCustomNotes] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
+  const [analysisProgress, setAnalysisProgress] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnaliseTRResult | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('TODOS');
@@ -208,6 +209,7 @@ export const AnaliseTRPage: React.FC<AnaliseTRPageProps> = ({
       return;
     }
     setLoading(true);
+    setAnalysisProgress('Enviando os arquivos para leitura...');
     setError(null);
     setSavedAnalysisId(null);
     setSaveSuccessMsg(null);
@@ -234,7 +236,7 @@ export const AnaliseTRPage: React.FC<AnaliseTRPageProps> = ({
 
       const jobId = String(startData.jobId);
       const startedAt = Date.now();
-      while (Date.now() - startedAt < 240000) {
+      while (Date.now() - startedAt < 600000) {
         await new Promise((r) => setTimeout(r, 2500));
         const pollRes = await fetch(buildApiUrl(`/analise-tr/analisar-equipamentos/status/${encodeURIComponent(jobId)}`), {
           headers: getAuthHeaders(),
@@ -243,6 +245,7 @@ export const AnaliseTRPage: React.FC<AnaliseTRPageProps> = ({
         if (!pollRes.ok) {
           throw new Error(pollData?.error || `Erro HTTP ${pollRes.status}`);
         }
+        if (pollData.message) setAnalysisProgress(pollData.message);
         if (pollData.status === 'done' && pollData.analise) {
           setResult(pollData.analise);
           return;
@@ -251,7 +254,7 @@ export const AnaliseTRPage: React.FC<AnaliseTRPageProps> = ({
           throw new Error(pollData.error || 'Falha ao processar análise técnica do TR.');
         }
       }
-      throw new Error('A análise excedeu o tempo máximo de espera (4 min). Tente com um TR menor.');
+      throw new Error('A análise excedeu o tempo máximo de espera. Tente enviar menos anexos por vez.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao processar análise técnica do TR.');
     } finally {
@@ -549,7 +552,9 @@ export const AnaliseTRPage: React.FC<AnaliseTRPageProps> = ({
           />
         </div>
 
-        {error && (
+        {loading && analysisProgress && <p role="status" className="text-sm text-cyan-300">{analysisProgress}</p>}
+
+      {error && (
           <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/15 p-3.5 text-xs font-semibold text-rose-200 flex items-center gap-2">
             <XCircle className="w-4 h-4 flex-shrink-0" /> {error}
           </div>

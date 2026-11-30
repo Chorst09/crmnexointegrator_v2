@@ -4,8 +4,6 @@ name: Deploy CRM Nexo Integrator v2
 #  Gatilhos
 # -------------------------------------------------
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
     inputs:
       domain:

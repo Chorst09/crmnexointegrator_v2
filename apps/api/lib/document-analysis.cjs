@@ -7,6 +7,7 @@ const { promisify } = require('util');
 const exec = promisify(execFile);
 const { normalizeFicha } = require('./ficha-normalizer.cjs');
 const { extractCatalogTable, deduplicateItems } = require('./edital-table.cjs');
+const { generateTechnicalAnalysis } = require('./technical-ai.cjs');
 const UNKNOWN = 'Não identificado';
 
 let _runtimeGeminiKey = '';
@@ -20,7 +21,7 @@ const getConfiguredGeminiKey = () =>
 
 const getGeminiCandidateModels = () => {
   const preferred = process.env.GEMINI_MODEL || process.env.GOOGLE_MODEL;
-  const defaults = ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-flash-latest'];
+  const defaults = ['gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-flash-latest'];
   return [...new Set([preferred, ...defaults].filter(Boolean))];
 };
 
@@ -745,10 +746,11 @@ async function analyzeFiles(files, context = {}, scope = '') {
  * 1) Comparação item-a-item contra Datasheet(s) anexado(s) e/ou
  * 2) Busca na internet (Google Search Grounding via Gemini) de modelos reais que atendam 100% do TR.
  */
-async function analyzeTechnicalTRWithEquipment({ trFiles = [], datasheetFiles = [], searchWeb = true, customNotes = '' } = {}) {
+async function analyzeTechnicalTRWithEquipment({ trFiles = [], datasheetFiles = [], searchWeb = true, customNotes = '' } = {}, onProgress = () => {}) {
   if (!Array.isArray(trFiles) || trFiles.length === 0) {
     throw new Error('Anexe ao menos 1 arquivo de Termo de Referência (TR) em PDF ou DOCX.');
   }
+  onProgress('Lendo o texto dos arquivos anexados...');
   const trDocs = [];
   for (const f of trFiles.slice(0, 5)) trDocs.push(await extractDocument(f));
   const dsDocs = [];
@@ -803,9 +805,6 @@ async function analyzeTechnicalTRWithEquipment({ trFiles = [], datasheetFiles = 
       analisado_em: new Date().toISOString()
     };
   }
-
-  const model = process.env.GEMINI_MODEL || process.env.GOOGLE_MODEL || 'gemini-3.6-flash';
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const prompt = `Você é um Engenheiro Sênior de Pré-Vendas, Arquitetura de TI/Telecom/Audiovisual e Especialista Técnico em Licitações Públicas Brasileiras (Lei 14.133/2021).
 
@@ -871,77 +870,22 @@ ${trText}
 """
 ${hasDatasheet ? `\nTEXTO DO(S) DATASHEET(S) ANEXADO(S):\n"""\n${dsText}\n"""` : ''}`;
 
-  const callGemini = async (withSearchTool) => {
-    const models = getGeminiCandidateModels();
-    let lastError = { ok: false, status: 503, errText: 'Nenhum modelo disponível' };
-    for (const mdl of models) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mdl)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 120000);
-      try {
-        const bodyPayload = {
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.15,
-            maxOutputTokens: 16384,
-            ...(withSearchTool ? {} : { responseMimeType: 'application/json' })
-          },
-          ...(withSearchTool ? { tools: [{ google_search: {} }] } : {})
-        };
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(bodyPayload),
-          signal: controller.signal
-        });
-        if (!response.ok) {
-          const errText = await response.text();
-          lastError = { ok: false, status: response.status, errText };
-          if ([404, 429, 503].includes(response.status)) {
-            console.warn(`[TR IA] Modelo ${mdl} retornou ${response.status}; tentando próximo fallback...`);
-            continue;
-          }
-          return lastError;
-        }
-        const data = await response.json();
-        const candidate = data?.candidates?.[0];
-        const rawText = candidate?.content?.parts?.map(p => p.text || '').join('') || '';
-        const chunks = candidate?.groundingMetadata?.groundingChunks || [];
-        const fontes = chunks
-          .map(c => c?.web)
-          .filter(w => w?.uri)
-          .map(w => ({ title: w.title || w.uri, url: w.uri }));
-        return { ok: true, rawText, fontes };
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    return lastError;
-  };
-
-  let res = shouldSearchWeb ? await callGemini(true) : await callGemini(false);
-  if (!res.ok && shouldSearchWeb) {
-    // Fallback sem tool google_search se a chave/projeto não suportar grounding
-    res = await callGemini(false);
+  const result = await generateTechnicalAnalysis({
+    apiKey, prompt, models: getGeminiCandidateModels(), searchWeb: shouldSearchWeb, onProgress
+  });
+  const parsed = result.analysis;
+  if (shouldSearchWeb && !result.withSearch) {
+    parsed.alertas_desclassificacao = [...(parsed.alertas_desclassificacao || []), 'A busca externa ficou indisponível. Esta análise foi concluída sem verificação de modelos na internet.'];
   }
-  if (!res.ok) {
-    throw new Error(`Falha na análise técnica IA (${res.status}): ${String(res.errText || '').slice(0, 180)}`);
-  }
-
-  const cleanedJson = res.rawText.trim().replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
-  const firstBrace = cleanedJson.indexOf('{');
-  const lastBrace = cleanedJson.lastIndexOf('}');
-  const jsonSlice = firstBrace >= 0 && lastBrace > firstBrace ? cleanedJson.slice(firstBrace, lastBrace + 1) : cleanedJson;
-  const parsed = JSON.parse(jsonSlice);
 
   return {
     ...parsed,
-    fontes_consultadas: res.fontes || [],
+    fontes_consultadas: result.sources,
     arquivos_analisados: {
       tr: trDocs.map(d => ({ name: d.name, characters: d.text.length })),
       datasheets: dsDocs.map(d => ({ name: d.name, characters: d.text.length }))
     },
-    modo_busca_internet: shouldSearchWeb,
+    modo_busca_internet: result.withSearch,
     analisado_em: new Date().toISOString()
   };
 }
