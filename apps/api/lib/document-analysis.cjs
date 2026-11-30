@@ -21,7 +21,7 @@ const getConfiguredGeminiKey = () =>
 
 const getGeminiCandidateModels = () => {
   const preferred = process.env.GEMINI_MODEL || process.env.GOOGLE_MODEL;
-  const defaults = ['gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-flash-latest'];
+  const defaults = ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.7-flash'];
   return [...new Set([preferred, ...defaults].filter(Boolean))];
 };
 
@@ -871,7 +871,7 @@ ${trText}
 ${hasDatasheet ? `\nTEXTO DO(S) DATASHEET(S) ANEXADO(S):\n"""\n${dsText}\n"""` : ''}`;
 
   const result = await generateTechnicalAnalysis({
-    apiKey, prompt, models: getGeminiCandidateModels(), searchWeb: shouldSearchWeb, onProgress
+    apiKey, prompt, models: getGeminiCandidateModels(), searchWeb: shouldSearchWeb, hasDatasheet, onProgress
   });
   const parsed = result.analysis;
   if (shouldSearchWeb && !result.withSearch) {
@@ -886,6 +886,8 @@ ${hasDatasheet ? `\nTEXTO DO(S) DATASHEET(S) ANEXADO(S):\n"""\n${dsText}\n"""` :
       datasheets: dsDocs.map(d => ({ name: d.name, characters: d.text.length }))
     },
     modo_busca_internet: result.withSearch,
+    busca_internet_indisponivel: shouldSearchWeb && !result.withSearch,
+    busca_internet_status: result.searchFailureStatus,
     analisado_em: new Date().toISOString()
   };
 }

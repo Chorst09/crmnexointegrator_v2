@@ -38,3 +38,27 @@ test('truncated JSON is retried rather than displayed as a completed report', as
   assert.equal(calls, 2);
   assert.deepEqual(result.analysis, analysis);
 });
+
+test('search quota falls back promptly and never labels an unverified model as compliant', async () => {
+  let calls = 0;
+  const result = await generateTechnicalAnalysis({ ...options, fetchImpl: async (_url, init) => {
+    calls++;
+    if (JSON.parse(init.body).tools) return new Response('', { status: 429 });
+    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({
+      ...analysis, modelos_recomendados: [{ modelo: 'Não verificado' }],
+      matriz_comparativa: [{ requisito_tr: 'Memória ECC', status: 'ATENDE_100' }]
+    }) }] } }] });
+  } });
+  assert.equal(calls, 2);
+  assert.equal(result.searchFailureStatus, 429);
+  assert.equal(result.withSearch, false);
+  assert.deepEqual(result.analysis.modelos_recomendados, []);
+  assert.equal(result.analysis.aderencia_geral.percentual_atendimento, 0);
+  assert.equal(result.analysis.matriz_comparativa[0].status, 'NAO_INFORMADO');
+  assert.equal(result.analysis.matriz_comparativa[0].requisito_tr, 'Memória ECC');
+});
+
+test('quota failure remains explicit even if a later endpoint returns 404', async () => {
+  await assert.rejects(generateTechnicalAnalysis({ ...options, fetchImpl: async (_url, init) =>
+    new Response('', { status: JSON.parse(init.body).tools ? 429 : 404 }) }), /limite de uso/);
+});

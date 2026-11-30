@@ -77,6 +77,8 @@ interface AnaliseTRResult {
   alertas_desclassificacao?: string[];
   fontes_consultadas?: Array<{ title: string; url: string }>;
   modo_busca_internet?: boolean;
+  busca_internet_indisponivel?: boolean;
+  busca_internet_status?: number;
 }
 
 const readJsonSafe = async (response: Response) => {
@@ -581,6 +583,12 @@ export const AnaliseTRPage: React.FC<AnaliseTRPageProps> = ({
       {/* RESULTADO DA ANÁLISE TÉCNICA */}
       {result && (
         <div className="space-y-6">
+          {result.busca_internet_indisponivel && (
+            <div role="status" className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-300">
+              O TR foi analisado. {result.busca_internet_status === 429 ? 'A busca de modelos atingiu o limite de uso da integração Gemini (429).' : 'A busca externa ficou indisponível.'} Os dados extraídos estão abaixo; modelos sem fontes externas não foram validados.
+            </div>
+          )}
+
           {/* 1. KPIs e Veredicto */}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-xl border border-cyan-500/40 bg-[rgb(var(--crm-surface-2-rgb)_/_1)] p-4">
