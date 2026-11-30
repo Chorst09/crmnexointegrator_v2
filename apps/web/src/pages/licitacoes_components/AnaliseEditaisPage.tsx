@@ -292,7 +292,7 @@ export const AnaliseEditaisPage: React.FC<AnaliseEditaisPageProps> = ({
       setCurrentStep(2);
 
       const selectedLic = inputMode === 'licitacao' ? licitacoes.find(l => l.id === selectedLicitacaoId) : undefined;
-      const response = await fetch('/api/analise-tr/processar-arquivo', {
+      const response = await fetch('/api/analise-tr/processar-arquivo-async', {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({
@@ -308,20 +308,26 @@ export const AnaliseEditaisPage: React.FC<AnaliseEditaisPageProps> = ({
         })
       });
 
-      setCurrentStep(4);
-
-      if (response.ok) {
-        const result = await response.json();
-        if (!result.ficha || result.ficha.analysisStatus === 'requires_reanalysis') throw new Error('O servidor não retornou uma análise válida.');
-        const fichaSegura = ensureFichaCompleta(result.ficha);
-        setFichaTecnica(fichaSegura);
-        setFonteExtracao(result.fonte || 'Extrator Lei 14.133/2021');
-        await persistirFichaServidor(fichaSegura, true);
-        mostrarFeedback("Edital analisado com sucesso e salvo em Editais Analisados!");
-      } else {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error || 'Não foi possível analisar os documentos.');
+      const startData = await response.json().catch(() => ({}));
+      if (!response.ok || !startData.jobId) throw new Error(startData.error || `Não foi possível iniciar a análise (HTTP ${response.status}).`);
+      const startedAt = Date.now();
+      let result: any = null;
+      setProcessingStatusMessage('Lendo os documentos e analisando o edital/TR...');
+      while (Date.now() - startedAt < 10 * 60 * 1000) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        const poll = await fetch(`/api/analise-tr/processar-arquivo/status/${encodeURIComponent(startData.jobId)}`, { headers: getAuthHeaders() });
+        const data = await poll.json().catch(() => ({}));
+        if (!poll.ok || data.status === 'error') throw new Error(data.error || `Falha ao consultar análise (HTTP ${poll.status}).`);
+        if (data.status === 'done') { result = data; break; }
       }
+      if (!result) throw new Error('A análise excedeu o tempo de espera. Tente enviar menos documentos por vez.');
+      setCurrentStep(4);
+      if (!result.ficha || result.ficha.analysisStatus === 'requires_reanalysis') throw new Error('O servidor não retornou uma análise válida.');
+      const fichaSegura = ensureFichaCompleta(result.ficha);
+      setFichaTecnica(fichaSegura);
+      setFonteExtracao(result.fonte || 'Extrator Lei 14.133/2021');
+      await persistirFichaServidor(fichaSegura, true);
+      mostrarFeedback('Edital analisado com sucesso e salvo em Editais Analisados!');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Não foi possível analisar os documentos.';
       setProcessingStatusMessage(message);

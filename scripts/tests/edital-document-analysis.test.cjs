@@ -98,3 +98,18 @@ test('draft catalog tables retain quantities and wrapped descriptions without in
   assert.equal(f.documentType, 'minuta_tr');
   assert.ok(!f.resumo_executivo.includes('Tabela'));
 });
+
+
+test('extracts real DOCX text when PNCP title has no extension or says DOC', async () => {
+  const JSZip = require('jszip');
+  const zip = new JSZip();
+  const text = 'Objeto: Contratação de serviços de infraestrutura de rede e suporte técnico para a Prefeitura Municipal. Valor total estimado: R$ 150.000,00.';
+  zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`);
+  const base64 = await zip.generateAsync({ type: 'base64' });
+  for (const name of ['Edital sem extensão', 'edital.doc', 'edital.docx']) {
+    const result = await extractDocument({ name, base64 });
+    assert.equal(result.ext, '.docx');
+    assert.match(result.text, /infraestrutura de rede/);
+    assert.equal(analyzeText([result]).valor_estimado_total, 150000);
+  }
+});

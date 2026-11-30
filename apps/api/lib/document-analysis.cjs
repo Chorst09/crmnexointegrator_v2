@@ -329,11 +329,15 @@ const sanitizeExtractedText = (raw) => {
 };
 
 async function extractDocument(file) {
-  const ext = path.extname(file.name || '').toLowerCase();
+  let ext = path.extname(file.name || '').toLowerCase();
   const base64 = String(file.base64 || file.contentBase64 || '').replace(/^data:[^,]*;base64,/, '').replace(/\s/g, '');
   if (!base64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) throw new Error(`Arquivo inválido: ${file.name}`);
   const buffer = Buffer.from(base64, 'base64');
   if (!buffer.length || buffer.length > 20 * 1024 * 1024) throw new Error(`Arquivo vazio ou maior que 20 MB: ${file.name}`);
+  // O PNCP pode fornecer títulos sem extensão ou com a extensão incorreta.
+  if (buffer.subarray(0, 5).toString() === '%PDF-') ext = '.pdf';
+  else if (buffer.subarray(0, 4).toString('hex') === 'd0cf11e0') ext = '.doc';
+  else if (buffer.subarray(0, 2).toString() === 'PK') ext = '.docx';
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'double-edital-'));
   try {
     const source = path.join(directory, 'document' + ext);

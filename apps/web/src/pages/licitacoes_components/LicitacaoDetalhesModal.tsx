@@ -224,8 +224,11 @@ export function LicitacaoDetalhesModal({
       let response = await fetch(getArquivoDownloadEndpoint(licitacao, arq), {
         headers: getAuthHeaders(), signal: controller.signal
       });
-      if (!response.ok && /^https?:\/\//i.test(arq.url)) {
-        response = await fetch(arq.url, { signal: controller.signal });
+      if (response.status === 404 && /^https?:\/\//i.test(arq.url)) {
+        const params = new URLSearchParams({ url: arq.url, filename: arq.titulo });
+        response = await fetch(`/api/b2g-licitacoes/proxy-download?${params}`, {
+          headers: getAuthHeaders(), signal: controller.signal
+        });
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const contentType = response.headers.get('content-type') || '';

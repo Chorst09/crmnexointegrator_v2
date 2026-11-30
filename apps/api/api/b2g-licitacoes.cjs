@@ -21,7 +21,8 @@
 
 const express = require('express');
 const crypto = require('crypto');
-const { inspectFile } = require('../lib/editalFileCache.cjs');
+const { createAnalysisJobs } = require('../lib/analysis-jobs.cjs');
+const { inspectFile, createFileCache } = require('../lib/editalFileCache.cjs');
 const { analyzeFiles, analyzeTechnicalTRWithEquipment, setRuntimeGeminiKey, getConfiguredGeminiKey } = require('../lib/document-analysis.cjs');
 
 const { normalizeFicha, isSyntheticFicha, hasSampleRequirement } = require('../lib/ficha-normalizer.cjs');
@@ -676,7 +677,6 @@ router.get(['/documento-gerado/:cnpj/:ano/:seq/:tipo', '/documento-gerado/:cnpj/
 // ── Cache de arquivos em memória ──────────────────────────────────────────────
 const arquivosCache = new Map();
 const ARQUIVOS_CACHE_TTL = 15 * 60 * 1000;
-let pncpArquivosCircuitOpenUntil = 0;
 
 // ── Helper compartilhado para obter lista de arquivos reais e canais oficiais do certame ──
 const getArquivosForEdital = async (cnpj, ano, seq) => {
@@ -697,15 +697,14 @@ const getArquivosForEdital = async (cnpj, ano, seq) => {
 
   let filesList = [];
   let pncpError = null;
-  const pncpCircuitOpen = now < pncpArquivosCircuitOpenUntil;
 
   // 1. Tenta consultar anexos diretos no repositório de arquivos do PNCP com prioridade
-  if (!pncpCircuitOpen) {
+  { // Uma falha de outro edital não deve ocultar estes anexos.
     try {
       const pUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${cleanCnpj}/compras/${cleanAno}/${cleanSeq}/arquivos`;
       const response = await fetch(pUrl, {
         headers: { Accept: 'application/json', 'User-Agent': nextUA() },
-        signal: AbortSignal.timeout(4500)
+        signal: AbortSignal.timeout(15000)
       });
       if (response.status !== 204 && response.ok) {
         const pData = await response.json();
@@ -733,7 +732,6 @@ const getArquivosForEdital = async (cnpj, ano, seq) => {
       }
     } catch (err) {
       pncpError = err;
-      pncpArquivosCircuitOpenUntil = Date.now() + 3 * 60 * 1000;
       console.warn(`[getArquivosForEdital] Consulta PNCP arquivos (${cleanCnpj}/${cleanAno}/${cleanSeq}):`, err.message);
     }
   }
@@ -746,7 +744,7 @@ const getArquivosForEdital = async (cnpj, ano, seq) => {
 
   // 2. Se o PNCP não tem arquivos diretos anexados, consulta os metadados da contratação (linkSistemaOrigem)
   let compraInfo = null;
-  if (!pncpCircuitOpen && !pncpError) {
+  if (!pncpError) {
     try {
       const cUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${cleanCnpj}/compras/${cleanAno}/${cleanSeq}`;
       const cRes = await fetch(cUrl, {
@@ -817,7 +815,9 @@ const getArquivosForEdital = async (cnpj, ano, seq) => {
 
   if (pncpError) {
     console.warn(`[getArquivosForEdital] PNCP indisponível (${cleanCnpj}/${cleanAno}/${cleanSeq}):`, pncpError.message);
-    return [];
+    const preserved = attachmentCache.list({ cnpj: cleanCnpj, ano: cleanAno, seq: cleanSeq });
+    if (preserved.length) return preserved.map(({ localPath, filename, ...file }) => file);
+    throw Object.assign(new Error('Não foi possível consultar os anexos no PNCP. Tente novamente ou envie o arquivo original.'), { status: 502 });
   }
   return [];
 };
@@ -1568,21 +1568,47 @@ router.post([
  * Processa arquivo PDF/DOCX e retorna ficha técnica
  * (wrapper de compatibilidade com licitacoes_codigo_fonte)
  */
+const analysisContext = (body) => ({
+      id_licitacao: body?.id_licitacao,
+      orgao: body?.orgao || body?.orgao_comprador,
+      cnpj: body?.cnpj || body?.orgao_cnpj,
+      modalidade: body?.modalidade || body?.modalidade_contratacao,
+      portal: body?.portal || body?.portal_compras,
+      link: body?.link || body?.linkSistemaOrigem,
+      data_abertura: body?.data_abertura || body?.dataAbertura,
+      data_limite_proposta: body?.data_limite_proposta || body?.dataLimiteProposta,
+      valor_estimado_total: body?.valor_estimado_total || body?.valorTotal
+});
+const editalAnalysisJobs = createAnalysisJobs();
+const analysisOwner = req => JSON.stringify([getTenant(req) || '', getUserId(req)]);
+router.post(['/analise-tr/processar-arquivo-async', '/processar-arquivo-async'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), (req, res) => {
+  const files = req.body?.files;
+  if (!Array.isArray(files) || files.length < 1 || files.length > 10) return res.status(422).json({ error: 'Envie entre 1 e 10 documentos reais.' });
+  const context = analysisContext(req.body);
+  const scope = getTenant(req) || getUserId(req);
+  try {
+    const jobId = editalAnalysisJobs.start(analysisOwner(req), async () => {
+      await ensureGeminiKeyLoaded();
+      const ficha = await analyzeFiles(files, context, scope);
+      return { success: true, fonte: 'Extração do texto dos documentos originais', ficha };
+    });
+    return res.status(202).json({ success: true, jobId, status: 'running' });
+  } catch (error) {
+    return res.status(429).json({ error: error.message });
+  }
+});
+router.get(['/analise-tr/processar-arquivo/status/:jobId', '/processar-arquivo/status/:jobId'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), (req, res) => {
+  const job = editalAnalysisJobs.read(req.params.jobId, analysisOwner(req));
+  res.setHeader('Cache-Control', 'no-store');
+  if (!job) return res.status(404).json({ error: 'Análise não encontrada ou expirada. Reenvie os documentos.' });
+  return res.json(job);
+});
+
 router.post(['/analise-tr/processar-arquivo', '/processar-arquivo'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
   try {
     req.setTimeout?.(180000);
     res.setTimeout?.(180000);
-    const context = {
-      id_licitacao: req.body?.id_licitacao,
-      orgao: req.body?.orgao || req.body?.orgao_comprador,
-      cnpj: req.body?.cnpj || req.body?.orgao_cnpj,
-      modalidade: req.body?.modalidade || req.body?.modalidade_contratacao,
-      portal: req.body?.portal || req.body?.portal_compras,
-      link: req.body?.link || req.body?.linkSistemaOrigem,
-      data_abertura: req.body?.data_abertura || req.body?.dataAbertura,
-      data_limite_proposta: req.body?.data_limite_proposta || req.body?.dataLimiteProposta,
-      valor_estimado_total: req.body?.valor_estimado_total || req.body?.valorTotal
-    };
+    const context = analysisContext(req.body);
     const ficha = await analyzeFiles(req.body?.files, context, getTenant(req) || getUserId(req));
     return res.json({ success: true, fonte: 'Extração do texto dos documentos originais', ficha });
   } catch (error) {
@@ -2250,6 +2276,14 @@ const ATTACHMENTS_DIR = process.env.EDITAIS_ATTACHMENTS_DIR || path.resolve(__di
 if (!fs.existsSync(ATTACHMENTS_DIR)) {
   fs.mkdirSync(ATTACHMENTS_DIR, { recursive: true });
 }
+const attachmentCache = createFileCache(ATTACHMENTS_DIR);
+router.get('/documentos/cache/:cnpj/:ano/:seq/:filename', (req, res) => {
+  const file = attachmentCache.list(req.params).find(item => item.filename === req.params.filename);
+  if (!file) return res.status(404).json({ error: 'Documento preservado não encontrado.' });
+  res.setHeader('Content-Type', file.contentType);
+  setAttachmentFilename(res, file.titulo);
+  return fs.createReadStream(file.localPath).pipe(res);
+});
 
 /**
  * downloadAndPersistFile — Baixa um arquivo remoto e persiste em disco.
@@ -2338,6 +2372,14 @@ router.get('/arquivos/:cnpj/:ano/:seq/download/:docSeq', async (req, res) => {
   }
 
   try {
+    const cachedFile = attachmentCache.list({ cnpj: cleanCnpj, ano: cleanAno, seq: cleanSeq })
+      .find(file => Number(file.sequencialDocumento) === cleanDocSeq);
+    if (cachedFile) {
+      res.setHeader('Content-Type', cachedFile.contentType);
+      setAttachmentFilename(res, cachedFile.titulo);
+      res.setHeader('X-Served-From', 'disk-cache');
+      return fs.createReadStream(cachedFile.localPath).pipe(res);
+    }
     // 1. Obtém a lista de arquivos reais do PNCP
     const arquivos = await getArquivosForEdital(cleanCnpj, cleanAno, cleanSeq);
     const arq = arquivos.find(a => Number(a.sequencialDocumento) === cleanDocSeq);
@@ -2367,6 +2409,7 @@ router.get('/arquivos/:cnpj/:ano/:seq/download/:docSeq', async (req, res) => {
     // 3. Baixa, persiste e serve
     console.log(`[download-persist] Baixando ${fileUrl} → ${localPath}`);
     const { size, contentType } = await downloadAndPersistFile(fileUrl, localPath);
+    attachmentCache.metadata(localPath, arq);
     console.log(`[download-persist] Salvo: ${localPath} (${size} bytes, ${contentType})`);
 
     res.setHeader('Content-Type', contentType);
@@ -2378,12 +2421,6 @@ router.get('/arquivos/:cnpj/:ano/:seq/download/:docSeq', async (req, res) => {
 
   } catch (err) {
     console.error('[download-persist] Erro:', err.message);
-    // Fallback seguro: redireciona para a URL original
-    try {
-      const arquivos = await getArquivosForEdital(cleanCnpj, cleanAno, cleanSeq);
-      const arq = arquivos.find(a => Number(a.sequencialDocumento) === cleanDocSeq);
-      if (arq?.url) return res.redirect(302, arq.url);
-    } catch (_) {}
     return res.status(502).json({ error: 'Erro ao baixar o arquivo.', detail: err.message });
   }
 });

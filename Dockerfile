@@ -62,7 +62,7 @@ ENV NODE_ENV=production \
 WORKDIR /app
 
 # Instalar apenas runtime essencial
-RUN apk add --no-cache openssl curl
+RUN apk add --no-cache openssl curl python3 antiword poppler-utils
 
 # Criar usuário não-root (opcional, para maior segurança)
 # RUN addgroup -g 1000 appuser && adduser -D -u 1000 -G appuser appuser

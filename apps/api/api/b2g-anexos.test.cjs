@@ -91,8 +91,8 @@ test('baixa o documento selecionado, mantém nome ZIP e reutiliza o binário do 
 test('não persiste HTML como se fosse edital', async () => {
   mockedFetch = async url => url.endsWith('/arquivos') ? Response.json([file(906, 5)]) : new Response('<html>Erro</html>', { headers: { 'content-type': 'text/html' } });
   const result = await request(downloadRoute, { ...params(906), docSeq: '5' });
-  assert.equal(result.status, 302);
-  assert.equal(result.headers.location, file(906, 5).url);
+  assert.equal(result.status, 502);
+  assert.equal(result.headers.location, undefined);
   assert.deepEqual(fs.readdirSync(path.join(temporaryDir, '00394429000100/2026/906')), []);
 });
 
