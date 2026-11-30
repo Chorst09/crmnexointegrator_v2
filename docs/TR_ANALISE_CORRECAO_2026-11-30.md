@@ -46,5 +46,28 @@ health check, banco e assets, troca exclusiva do CRM e rollback automático
 em falha. Não executar migrações nem restaurar bancos. O container anterior
 fica preservado; seu nome está em `/opt/nexos-icp-config/previous-container`.
 
-Estado da publicação e evidências finais devem ser registrados após a
-verificação na VPS; build local isoladamente não confirma produção.
+## Evidências de produção
+
+Publicação concluída no commit `e3a64d25b366eadc1c0207a3f04e85d3d7a337a0`.
+Release: `20261130T185328Z-e3a64d25b366-22477`.
+
+- Build Docker real concluído na VPS; candidato validado antes da troca.
+- Health check com banco conectado, HTML, JS/CSS e bloqueio de API sem token
+  passaram antes e depois da troca.
+- Download HTTPS do documento 4: HTTP 200, `application/pdf`, `disk-cache`,
+  SHA-256 idêntico ao documento oficial.
+- Lista HTTPS: cinco anexos, sequenciais 1 a 5, recuperados do cache local.
+- Início autenticado: HTTP 202 em 71 ms. Consulta sem token: HTTP 401.
+- Análise concluída em 38.229 ms, status `done`/`extracted`, dois documentos
+  processados: 125.103 e 17.362 caracteres. Um item identificado na ficha.
+- O teste não salvou registros de análise no banco. Somente os arquivos
+  temporários novos produzidos pelo teste foram removidos ao terminar.
+- Container atual saudável; demais containers preservaram seu tempo de execução.
+- 28 testes locais passaram, além dos três checks de edição B2B do prebuild.
+
+A conexão direta da VPS ao PNCP continua indisponível. Os cinco documentos
+públicos deste edital foram preservados no volume exclusivo do CRM. Para outro
+edital sem cache, o sistema informa a indisponibilidade e permite o envio dos
+originais; esta correção não afirma ter resolvido a conectividade externa.
+Não foi executado login manual pelo navegador; a análise foi verificada pela
+API autenticada, sem exibir tokens, senhas ou dados de clientes.
