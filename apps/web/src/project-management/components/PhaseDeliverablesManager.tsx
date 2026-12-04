@@ -133,6 +133,57 @@ export default function PhaseDeliverablesManager({
   const [statusFilter, setStatusFilter] = useState<'ALL' | DeliverableStatus>('ALL');
   const [editingItem, setEditingItem] = useState<PhaseDeliverable | null>(null);
   const [newCriterionText, setNewCriterionText] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleExportSelected = () => {
+    const itemsToExport = deliverables.filter((d) => selectedIds.includes(d.id));
+    if (itemsToExport.length === 0) return;
+    if (itemsToExport.length === 1) {
+      handlePrintAcceptanceTerm(itemsToExport[0]);
+      return;
+    }
+    const win = window.open('', '_blank', 'width=900,height=700');
+    if (!win) return;
+    const sections = itemsToExport
+      .map((item) => {
+        const statusLabel = STATUS_CONFIG[item.status]?.label || item.status;
+        const criteriaRows = item.criteria
+          .map(
+            (c) => `
+            <tr>
+              <td style="padding:6px;border:1px solid #cbd5e1;">${c.description}</td>
+              <td style="padding:6px;border:1px solid #cbd5e1;text-align:center;font-weight:bold;">
+                ${c.status === 'ATENDIDO' ? 'Atendido' : c.status === 'NAO_ATENDIDO' ? 'Não Atendido' : 'Pendente'}
+              </td>
+            </tr>`
+          )
+          .join('');
+        return `
+          <div style="page-break-after:always;margin-bottom:32px;">
+            <h2 style="font-size:18px;margin-bottom:4px;">TERMO DE ENTREGA E ACEITE — ${item.code} (${item.version})</h2>
+            <div style="color:#475569;font-size:12px;margin-bottom:14px;">Projeto: <strong>${project.name}</strong> | Cliente: <strong>${project.client || 'Não informado'}</strong></div>
+            <div style="border:1px solid #cbd5e1;border-radius:8px;padding:12px;margin-bottom:12px;font-size:12px;">
+              <div><strong>Título:</strong> ${item.title}</div>
+              <div><strong>Fase:</strong> ${item.phaseName || '—'} | <strong>Status:</strong> ${statusLabel}</div>
+              <div><strong>Responsável:</strong> ${item.responsibleName || '—'} | <strong>Entrega:</strong> ${item.deliveredDate || '—'}</div>
+              <div style="margin-top:6px;"><strong>Escopo:</strong> ${item.scopeDescription || '—'}</div>
+            </div>
+            <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px;">
+              <thead><tr><th style="background:#f1f5f9;padding:6px;border:1px solid #cbd5e1;text-align:left;">Critério</th><th style="background:#f1f5f9;padding:6px;border:1px solid #cbd5e1;width:120px;text-align:center;">Situação</th></tr></thead>
+              <tbody>${criteriaRows || '<tr><td colspan="2" style="padding:6px;">Nenhum critério cadastrado.</td></tr>'}</tbody>
+            </table>
+            <div style="font-size:12px;"><strong>Aprovador Cliente:</strong> ${item.clientApproverName || '—'} (${item.acceptanceDate || '—'})</div>
+            <div style="font-size:12px;"><strong>Parecer:</strong> ${item.clientFeedback || 'Sem observações.'}</div>
+          </div>`;
+      })
+      .join('');
+    win.document.write(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"/><title>Entregas Selecionadas</title><style>body{font-family:Arial,sans-serif;padding:24px;color:#0f172a;}</style></head><body>${sections}<script>window.onload=()=>window.print();</script></body></html>`);
+    win.document.close();
+  };
 
   const phaseOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -318,13 +369,24 @@ export default function PhaseDeliverablesManager({
               Gerencie entregáveis por fase, critérios de aceite, evidências técnicas e aprovação formal do cliente.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setEditingItem(createEmptyDeliverable(deliverables.length + 1, project))}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] px-3.5 py-2 text-xs font-bold text-white transition-colors"
-          >
-            <Plus className="h-3.5 w-3.5" /> Nova Entrega de Fase
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportSelected}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-2 text-xs font-bold text-emerald-300 transition-colors"
+              >
+                <Printer className="h-3.5 w-3.5" /> Exportar Selecionada(s) ({selectedIds.length})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setEditingItem(createEmptyDeliverable(deliverables.length + 1, project))}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] px-3.5 py-2 text-xs font-bold text-white transition-colors"
+            >
+              <Plus className="h-3.5 w-3.5" /> Nova Entrega de Fase
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -372,6 +434,13 @@ export default function PhaseDeliverablesManager({
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="space-y-1 flex-1 min-w-[240px]">
                       <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(item.id)}
+                          onChange={() => toggleSelect(item.id)}
+                          className="h-3.5 w-3.5 rounded border-[var(--crm-border)] cursor-pointer"
+                          title="Selecionar entrega para exportação"
+                        />
                         <span className="text-xs font-black text-[#38bdf8]">{item.code}</span>
                         <span className="rounded bg-[var(--crm-surface)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--crm-muted)] border border-[var(--crm-border)]">
                           {item.version}
