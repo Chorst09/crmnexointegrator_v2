@@ -339,19 +339,26 @@ export const buildDoubleProposal2026Html = (
 </head>
 <body>
   <!-- PÁGINA 1: CAPA -->
-  <div class="page cover-page">
-    <div>
-      <div class="cover-year">${escHtml(data.ano.slice(0, 2))}<span>${escHtml(data.ano.slice(2))}</span></div>
-      <img class="cover-logo" src="${origin}/proposal-templates/double-2026/image1.png" alt="Double TI + Telecom" />
-      <img class="cover-hero" src="${origin}/proposal-templates/double-2026/image2.jpg" alt="Infraestrutura Datacenter" />
-      <div class="cover-title-box">
-        <h1 class="cover-title">Proposta Comercial</h1>
-        <p class="cover-subtitle">${escHtml(data.solucaoTitulo)}</p>
+  <div class="page cover-page" style="padding:0;position:relative;overflow:hidden;background:#0a192f url('${origin}/proposal-templates/double/cover-official.png') center/cover no-repeat;">
+    <div style="position:absolute;left:18mm;right:18mm;bottom:22mm;background:#0b1f38;padding:12px 18px;border-left:3px solid #38bdf8;border-radius:4px;color:#ffffff;">
+      <div style="margin-bottom:10px;border-bottom:1px solid rgba(148,163,184,0.25);padding-bottom:8px;">
+        <div style="font-size:8pt;letter-spacing:1.2px;text-transform:uppercase;color:#94a3b8;font-weight:700;">SOLUÇÃO PROPOSTA</div>
+        <div style="font-size:13pt;font-weight:700;color:#ffffff;margin-top:2px;">${escHtml(data.solucaoTitulo || 'Solução em TI e Telecom')}</div>
       </div>
-    </div>
-    <div class="cover-company">
-      DOUBLE T.I &amp; TELECOM LTDA<br/>
-      CNPJ: 53.745.191/0001-87 &nbsp;|&nbsp; RUA: FRANCISCO NEGRÃO, 175 &nbsp;|&nbsp; CEP.: 80.620-390 &nbsp;|&nbsp; CURITIBA - PR
+      <div style="margin-bottom:10px;border-bottom:1px solid rgba(148,163,184,0.25);padding-bottom:8px;">
+        <div style="font-size:8pt;letter-spacing:1.2px;text-transform:uppercase;color:#94a3b8;font-weight:700;">PREPARADA PARA</div>
+        <div style="font-size:12pt;font-weight:700;color:#ffffff;margin-top:2px;">${escHtml(data.clienteNome || 'Cliente')}</div>
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:16px;">
+        <div style="flex:1;">
+          <div style="font-size:8pt;letter-spacing:1.2px;text-transform:uppercase;color:#94a3b8;font-weight:700;">Nº DA PROPOSTA</div>
+          <div style="font-size:11pt;font-weight:700;color:#ffffff;margin-top:2px;">PC-${escHtml(data.ano || '2026')}</div>
+        </div>
+        <div style="flex:1;">
+          <div style="font-size:8pt;letter-spacing:1.2px;text-transform:uppercase;color:#94a3b8;font-weight:700;">DATA DE EMISSÃO</div>
+          <div style="font-size:11pt;font-weight:700;color:#ffffff;margin-top:2px;">${new Date().toLocaleDateString('pt-BR')}</div>
+        </div>
+      </div>
     </div>
   </div>
 
