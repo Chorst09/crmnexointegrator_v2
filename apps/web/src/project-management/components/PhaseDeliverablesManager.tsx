@@ -17,6 +17,7 @@ import {
   Send
 } from 'lucide-react';
 import type { Issue, Space } from '../types';
+import { exportPhaseDeliverablesPdf } from './phaseDeliverablePdfExport';
 
 export type DeliverableStatus =
   | 'RASCUNHO'
@@ -142,47 +143,7 @@ export default function PhaseDeliverablesManager({
   const handleExportSelected = () => {
     const itemsToExport = deliverables.filter((d) => selectedIds.includes(d.id));
     if (itemsToExport.length === 0) return;
-    if (itemsToExport.length === 1) {
-      handlePrintAcceptanceTerm(itemsToExport[0]);
-      return;
-    }
-    const win = window.open('', '_blank', 'width=900,height=700');
-    if (!win) return;
-    const sections = itemsToExport
-      .map((item) => {
-        const statusLabel = STATUS_CONFIG[item.status]?.label || item.status;
-        const criteriaRows = item.criteria
-          .map(
-            (c) => `
-            <tr>
-              <td style="padding:6px;border:1px solid #cbd5e1;">${c.description}</td>
-              <td style="padding:6px;border:1px solid #cbd5e1;text-align:center;font-weight:bold;">
-                ${c.status === 'ATENDIDO' ? 'Atendido' : c.status === 'NAO_ATENDIDO' ? 'Não Atendido' : 'Pendente'}
-              </td>
-            </tr>`
-          )
-          .join('');
-        return `
-          <div style="page-break-after:always;margin-bottom:32px;">
-            <h2 style="font-size:18px;margin-bottom:4px;">TERMO DE ENTREGA E ACEITE — ${item.code} (${item.version})</h2>
-            <div style="color:#475569;font-size:12px;margin-bottom:14px;">Projeto: <strong>${project.name}</strong> | Cliente: <strong>${project.client || 'Não informado'}</strong></div>
-            <div style="border:1px solid #cbd5e1;border-radius:8px;padding:12px;margin-bottom:12px;font-size:12px;">
-              <div><strong>Título:</strong> ${item.title}</div>
-              <div><strong>Fase:</strong> ${item.phaseName || '—'} | <strong>Status:</strong> ${statusLabel}</div>
-              <div><strong>Responsável:</strong> ${item.responsibleName || '—'} | <strong>Entrega:</strong> ${item.deliveredDate || '—'}</div>
-              <div style="margin-top:6px;"><strong>Escopo:</strong> ${item.scopeDescription || '—'}</div>
-            </div>
-            <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px;">
-              <thead><tr><th style="background:#f1f5f9;padding:6px;border:1px solid #cbd5e1;text-align:left;">Critério</th><th style="background:#f1f5f9;padding:6px;border:1px solid #cbd5e1;width:120px;text-align:center;">Situação</th></tr></thead>
-              <tbody>${criteriaRows || '<tr><td colspan="2" style="padding:6px;">Nenhum critério cadastrado.</td></tr>'}</tbody>
-            </table>
-            <div style="font-size:12px;"><strong>Aprovador Cliente:</strong> ${item.clientApproverName || '—'} (${item.acceptanceDate || '—'})</div>
-            <div style="font-size:12px;"><strong>Parecer:</strong> ${item.clientFeedback || 'Sem observações.'}</div>
-          </div>`;
-      })
-      .join('');
-    win.document.write(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"/><title>Entregas Selecionadas</title><style>body{font-family:Arial,sans-serif;padding:24px;color:#0f172a;}</style></head><body>${sections}<script>window.onload=()=>window.print();</script></body></html>`);
-    win.document.close();
+    exportPhaseDeliverablesPdf(project, itemsToExport);
   };
 
   const phaseOptions = useMemo(() => {
@@ -242,97 +203,7 @@ export default function PhaseDeliverablesManager({
   };
 
   const handlePrintAcceptanceTerm = (item: PhaseDeliverable) => {
-    const win = window.open('', '_blank', 'width=900,height=700');
-    if (!win) return;
-
-    const statusLabel = STATUS_CONFIG[item.status]?.label || item.status;
-    const criteriaRows = item.criteria
-      .map(
-        (c) => `
-        <tr>
-          <td style="padding:8px;border:1px solid #cbd5e1;">${c.description}</td>
-          <td style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-weight:bold;">
-            ${c.status === 'ATENDIDO' ? 'Atendido' : c.status === 'NAO_ATENDIDO' ? 'Não Atendido' : 'Pendente'}
-          </td>
-        </tr>`
-      )
-      .join('');
-
-    win.document.write(`
-      <!DOCTYPE html>
-      <html lang="pt-BR">
-      <head>
-        <meta charset="UTF-8" />
-        <title>Termo de Aceite - ${item.code}</title>
-        <style>
-          body { font-family: Arial, sans-serif; color: #0f172a; padding: 32px; line-height: 1.5; }
-          h1 { font-size: 20px; margin-bottom: 4px; color: #0f172a; }
-          .subtitle { color: #475569; font-size: 13px; margin-bottom: 24px; }
-          .box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px; margin-bottom: 18px; }
-          .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 13px; }
-          .label { font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: bold; }
-          table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
-          th { background: #f1f5f9; padding: 8px; border: 1px solid #cbd5e1; text-align: left; }
-          .signatures { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 48px; }
-          .sig-line { border-top: 1px solid #334155; padding-top: 8px; font-size: 12px; text-align: center; }
-        </style>
-      </head>
-      <body>
-        <h1>TERMO DE ENTREGA E ACEITE DE FASE (TRD)</h1>
-        <div class="subtitle">Projeto: <strong>${project.name}</strong> | Cliente: <strong>${project.client || 'Não informado'}</strong></div>
-
-        <div class="box">
-          <div class="grid">
-            <div><div class="label">Código / Versão</div><div>${item.code} (${item.version})</div></div>
-            <div><div class="label">Status do Aceite</div><div><strong>${statusLabel}</strong></div></div>
-            <div><div class="label">Título da Entrega</div><div>${item.title}</div></div>
-            <div><div class="label">Fase Vinculada</div><div>${item.phaseName || 'Não vinculada'}</div></div>
-            <div><div class="label">Responsável pela Entrega</div><div>${item.responsibleName || '—'}</div></div>
-            <div><div class="label">Data da Entrega</div><div>${item.deliveredDate || '—'}</div></div>
-          </div>
-          <div style="margin-top:12px;">
-            <div class="label">Escopo Entregue</div>
-            <div style="font-size:13px;">${item.scopeDescription || '—'}</div>
-          </div>
-          ${item.evidenceUrl ? `<div style="margin-top:8px;"><div class="label">Evidência Técnica</div><div style="font-size:13px;">${item.evidenceUrl}</div></div>` : ''}
-        </div>
-
-        <div class="box">
-          <div class="label">Critérios de Aceite Avaliados</div>
-          <table>
-            <thead>
-              <tr><th>Critério</th><th style="width:140px;text-align:center;">Situação</th></tr>
-            </thead>
-            <tbody>${criteriaRows || '<tr><td colspan="2" style="padding:8px;">Nenhum critério cadastrado.</td></tr>'}</tbody>
-          </table>
-        </div>
-
-        <div class="box">
-          <div class="grid">
-            <div><div class="label">Aprovador pelo Cliente</div><div>${item.clientApproverName || '—'} ${item.clientApproverRole ? `(${item.clientApproverRole})` : ''}</div></div>
-            <div><div class="label">Data do Aceite</div><div>${item.acceptanceDate || '—'}</div></div>
-          </div>
-          <div style="margin-top:10px;">
-            <div class="label">Parecer / Observações / Ressalvas</div>
-            <div style="font-size:13px;">${item.clientFeedback || 'Sem observações adicionais.'}</div>
-          </div>
-        </div>
-
-        <div class="signatures">
-          <div class="sig-line">
-            <strong>${item.clientApproverName || 'Responsável pelo Aceite (Cliente)'}</strong><br/>
-            ${project.client || 'Cliente'}
-          </div>
-          <div class="sig-line">
-            <strong>${item.responsibleName || 'Gerente de Projetos'}</strong><br/>
-            Responsável pela Entrega
-          </div>
-        </div>
-        <script>window.onload = () => window.print();</script>
-      </body>
-      </html>
-    `);
-    win.document.close();
+    exportPhaseDeliverablesPdf(project, [item]);
   };
 
   return (
