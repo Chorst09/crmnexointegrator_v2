@@ -318,7 +318,45 @@ export default function ProjectExecutiveWorkspace({
           <PhaseDeliverablesManager
             project={project}
             issues={issues}
-            deliverables={((data as any).phaseDeliverables as PhaseDeliverable[]) || []}
+            deliverables={
+              ((data as any).phaseDeliverables as PhaseDeliverable[] | undefined)?.length
+                ? ((data as any).phaseDeliverables as PhaseDeliverable[])
+                : (data.entregaveis || []).map((e, idx) => ({
+                    id: `trd-${e.id}-${idx}`,
+                    code: e.id || `ENT-${String(idx + 1).padStart(2, '0')}`,
+                    version: 'v1.0',
+                    title: e.escopo || 'Entregável',
+                    phaseId: '',
+                    phaseName: e.escopo || '',
+                    responsibleName: project.manager || '',
+                    plannedDate: e.entregaReal || '',
+                    deliveredDate: e.entregaReal || '',
+                    scopeDescription: e.evidenciaSugerida || e.escopo || '',
+                    evidenceUrl: '',
+                    technicalNotes: e.termoEvidencia || '',
+                    criteria: [
+                      {
+                        id: `crit-${e.id}-1`,
+                        description: e.evidenciaSugerida || 'Evidência técnica validada',
+                        status: String(e.situacaoBase || '').toLowerCase().includes('entreg') || String(e.termoEvidencia || '').toLowerCase().includes('entreg')
+                          ? 'ATENDIDO'
+                          : 'PENDENTE'
+                      }
+                    ],
+                    status: e.aceiteReal
+                      ? 'ACEITO'
+                      : String(e.situacaoBase || '').toLowerCase().includes('entreg')
+                        ? 'ENVIADO_ACEITE'
+                        : 'RASCUNHO',
+                    clientApproverName: project.sponsor || '',
+                    clientApproverRole: '',
+                    clientApproverEmail: '',
+                    acceptanceDate: e.aceiteReal || '',
+                    clientFeedback: e.termoEvidencia || '',
+                    formalSignOffConfirmed: Boolean(e.aceiteReal),
+                    updatedAt: new Date().toISOString()
+                  }))
+            }
             onChange={(updated) => setData((p) => ({ ...p, phaseDeliverables: updated } as any))}
           />
 
