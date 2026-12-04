@@ -9,6 +9,7 @@ import {
   exportProjectExecutivePdf,
   type ProjectExecutiveData
 } from './projectExecutivePdfExport';
+import PhaseDeliverablesManager, { type PhaseDeliverable } from './PhaseDeliverablesManager';
 
 export type ExecutiveTabMode = 'executive' | 'deliverables' | 'billing' | 'governance';
 
@@ -313,14 +314,22 @@ export default function ProjectExecutiveWorkspace({
 
       {/* 02. CONTROLE DE ENTREGAS & ACEITE */}
       {mode === 'deliverables' && (
-        <div className="rounded-xl border border-[var(--crm-border)] bg-[var(--crm-surface)] p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-black flex items-center gap-2">
-                <ClipboardCheck className="h-4 w-4 text-emerald-400" /> Controle de Entregas & Termos de Aceite ({data.entregaveis.length})
-              </h3>
-              <p className="text-xs text-[var(--crm-muted)]">Entregue exige evidência técnica; homologado exige aceite formal (TRD).</p>
-            </div>
+        <div className="space-y-5">
+          <PhaseDeliverablesManager
+            project={project}
+            issues={issues}
+            deliverables={((data as any).phaseDeliverables as PhaseDeliverable[]) || []}
+            onChange={(updated) => setData((p) => ({ ...p, phaseDeliverables: updated } as any))}
+          />
+
+          <div className="rounded-xl border border-[var(--crm-border)] bg-[var(--crm-surface)] p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-black flex items-center gap-2">
+                  <ClipboardCheck className="h-4 w-4 text-emerald-400" /> Controle Resumido de Entregáveis (TRD) ({data.entregaveis.length})
+                </h3>
+                <p className="text-xs text-[var(--crm-muted)]">Visão tabular rápida para acompanhamento executivo e exportação em PDF.</p>
+              </div>
             <button
               type="button"
               onClick={() => setData((p) => ({
@@ -366,6 +375,7 @@ export default function ProjectExecutiveWorkspace({
                 ))}
               </tbody>
             </table>
+          </div>
           </div>
         </div>
       )}
