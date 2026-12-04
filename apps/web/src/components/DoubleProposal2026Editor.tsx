@@ -339,8 +339,8 @@ export const buildDoubleProposal2026Html = (
 </head>
 <body>
   <!-- PÁGINA 1: CAPA -->
-  <div class="page cover-page" style="padding:0;position:relative;overflow:hidden;background:#0a192f url('${origin}/proposal-templates/double/cover-official.png') center/cover no-repeat;">
-    <div style="position:absolute;left:18mm;right:18mm;bottom:22mm;background:#0b1f38;padding:12px 18px;border-left:3px solid #38bdf8;border-radius:4px;color:#ffffff;">
+  <div class="page cover-page" style="padding:0;position:relative;overflow:hidden;background:#07162b url('${origin}/proposal-templates/double/cover-official.png') center/100% 100% no-repeat;">
+    <div style="position:absolute;left:12mm;right:12mm;bottom:17mm;background:#0c1f36;padding:14px 20px;border-left:3px solid #38bdf8;border-radius:4px;color:#ffffff;box-shadow:0 4px 16px rgba(0,0,0,0.25);">
       <div style="margin-bottom:10px;border-bottom:1px solid rgba(148,163,184,0.25);padding-bottom:8px;">
         <div style="font-size:8pt;letter-spacing:1.2px;text-transform:uppercase;color:#94a3b8;font-weight:700;">SOLUÇÃO PROPOSTA</div>
         <div style="font-size:13pt;font-weight:700;color:#ffffff;margin-top:2px;">${escHtml(data.solucaoTitulo || 'Solução em TI e Telecom')}</div>
