@@ -1,0 +1,53 @@
+version: '3.8'
+
+# Docker Compose apenas para Double CRM (backend + frontend)
+# Reutiliza o postgres que já está rodando
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: doublecrm-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET required}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      JWT_EXPIRES_IN: 7d
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://200.142.149.2}
+      BCRYPT_ROUNDS: 12
+    volumes:
+      - uploads_data:/app/uploads
+    ports:
+      - "127.0.0.1:3026:3001"  # Porta diferente para não conflitar
+    networks:
+      - doublecrm-net
+    extra_hosts:
+      - "nexoscrm-postgres:172.20.0.2"  # IP do container postgres existente
+
+  frontend:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-/api}
+    container_name: doublecrm-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:80"  # Porta diferente para não conflitar
+    networks:
+      - doublecrm-net
+
+volumes:
+  uploads_data:
+
+networks:
+  doublecrm-net:
+    external: true
+    name: nexoscrm-net  # Usa a mesma rede do postgres existente
