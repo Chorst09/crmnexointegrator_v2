@@ -80,3 +80,8 @@ CREATE_MASTER_USER_*.sql
 UPDATE_*_PASSWORD_*.sql
 CHECK_USER_*.sql
 SETUP_*.sql
+
+# Customer exports preserved outside version control
+backups-preparados/
+exports/
+**/exports/
