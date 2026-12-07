@@ -1,0 +1,91 @@
+name: Deploy to Production
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy to VPS
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Setup SSH Key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -H ${{ secrets.VPS_HOST }} >> ~/.ssh/known_hosts
+      
+      - name: Deploy to Server
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          ssh ${VPS_USER}@${VPS_HOST} << 'ENDSSH'
+            # Navegar para o diretório do projeto
+            cd /var/www/double-crm || exit 1
+            
+            # Fazer backup do banco antes de atualizar
+            echo "📦 Criando backup do banco..."
+            mkdir -p backups
+            docker exec nexoscrm-postgres pg_dump -U nexoscrm -d doublecrm > backups/doublecrm-$(date +%Y%m%d-%H%M%S).sql || true
+            
+            # Atualizar código do repositório
+            echo "🔄 Atualizando código..."
+            git config --global --add safe.directory /var/www/double-crm
+            git fetch origin
+            git reset --hard origin/main
+            
+            # Parar containers antigos (mantém o postgres rodando)
+            echo "🛑 Parando containers Double CRM..."
+            docker-compose -f docker-compose.production.yml stop backend frontend || true
+            docker-compose -f docker-compose.production.yml rm -f backend frontend || true
+            
+            # Build da nova imagem
+            echo "🏗️  Construindo imagem Docker..."
+            docker-compose -f docker-compose.production.yml build --no-cache
+            
+            # Iniciar novos containers
+            echo "🚀 Iniciando containers..."
+            docker-compose -f docker-compose.production.yml up -d
+            
+            # Aguardar containers iniciarem
+            echo "⏳ Aguardando containers..."
+            sleep 15
+            
+            # Verificar saúde da aplicação
+            echo "🏥 Verificando saúde..."
+            if curl -f http://localhost:3002/api/health > /dev/null 2>&1; then
+              echo "✅ Deploy concluído com sucesso!"
+            elif curl -f http://localhost:8080 > /dev/null 2>&1; then
+              echo "✅ Frontend respondendo!"
+            else
+              echo "⚠️  Verificando logs..."
+              docker-compose -f docker-compose.production.yml logs --tail=50
+            fi
+            
+            # Limpeza de imagens antigas
+            echo "🧹 Limpando imagens antigas..."
+            docker image prune -f
+            
+            echo "📊 Status final dos containers:"
+            docker-compose -f docker-compose.production.yml ps
+          ENDSSH
+      
+      - name: Notify Success
+        if: success()
+        run: |
+          echo "✅ Deploy realizado com sucesso em $(date)"
+          echo "🌐 URL: https://double.chorstconsult.com.br"
+      
+      - name: Notify Failure
+        if: failure()
+        run: |
+          echo "❌ Deploy falhou!"
+          echo "Verifique os logs em: https://github.com/${{ github.repository }}/actions"
