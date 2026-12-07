@@ -1,52 +1,66 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const now = new Date('2026-10-14T15:00:00Z');
-const row = overrides => ({ id: 'x', title: 'Contrato', company: { name: 'Cliente' }, owner: { name: 'Ana' }, stage: 'WON', revenueType: 'MENSAL', monthlyRecurringValue: 100, contractPeriodMonths: 12, setupValue: 50, actualCloseDate: '2026-09-10', ...overrides });
+const row = extra => ({ id: 'base', title: 'Contrato', stage: 'WON', projectType: 'MONTHLY', monthlyValue: 100, projectMonths: 2, actualCloseDate: '2026-09-01', company: { name: 'Cliente' }, ...extra });
+
 for (const root of ['apps/api', 'backend']) {
   const analytics = import(`../../${root}/lib/b2bDashboardAnalytics.js`);
-  test(`${root}: details, monthly totals, products and monthly setup reconcile`, async () => {
+  test(`${root}: detail, product/setup breakdown and monthly totals reconcile with KPIs`, async () => {
     const { buildB2BDashboardAnalytics: build } = await analytics;
-    const result = build([row({ actualCloseDate: '2026-10-10' }), row({ id: 'p', revenueType: 'PONTUAL', totalProductsValue: 200, setupValue: 30, actualCloseDate: '2026-10-01' })], { now, period: 'month' });
+    const result = build([
+      row({ id: 'short' }),
+      row({ id: 'long', actualCloseDate: '2026-10-10', monthlyValue: 400, projectMonths: 3, revenueType: 'MENSAL', setupValue: 20 }),
+      row({ id: 'single', projectType: 'SINGLE', value: 300, installationFee: 50, actualCloseDate: '2026-10-10' }),
+      row({ id: 'future', stage: 'PROPOSAL', expectedCloseDate: '2026-11-02', monthlyValue: 200, projectMonths: 12, probability: 50, installationFee: 10 }),
+      row({ id: 'undated', actualCloseDate: null })
+    ], { now, period: 'month' });
     const i = result.revenueInsights;
-    assert.deepEqual(i.breakdown, { products: 200, setup: 80 });
-    for (const metric of Object.keys(i.details).filter(key => Object.hasOwn(result.revenue, key))) assert.equal(i.details[metric].reduce((a, r) => a + r.amount, 0), result.revenue[metric]);
-    assert.equal(i.monthly.reduce((a, r) => a + r.total, 0), result.revenue.periodRecurring + result.revenue.periodOneTime);
-    assert.equal(i.details.periodRecurring[0].client, 'Cliente');
-    assert.equal(i.monthly[0].potential, 0);
+    assert.equal(result.revenue.activeMrr, 500);
+    assert.deepEqual(i.breakdown, { products: 300, setup: 70 });
+    for (const metric of ['activeMrr', 'periodRecurring', 'periodOneTime', 'recurringPipelineMonthly', 'recurringPipelineTotal', 'oneTimePipeline']) {
+      assert.equal(i.details[metric].reduce((n, r) => n + r.amount, 0), result.revenue[metric], metric);
+    }
+    assert.equal(i.monthly[0].total, 870);
+    assert.equal(i.monthly[0].total, result.revenue.periodRecurring + result.revenue.periodOneTime);
+    assert.equal(i.comparison.metrics.total.percent, null);
+    assert.equal(i.comparison.start, '2026-09-17');
+    assert.equal(i.comparison.end, '2026-09-30');
+    assert.equal(i.exclusions.undatedWins, 1);
+    assert.deepEqual(i.expirations.bands.map(b => b.monthlyRevenue), [100, 100, 500]);
+    assert.equal(i.projection.length, 12);
+    assert.equal(i.projection[0].month, '2026-11-01');
+    assert.equal(i.projection[0].recurring, 400);
+    assert.equal(i.projection[1].recurring, 400);
+    assert.equal(i.projection[2].recurring, 0);
+    assert.equal(i.projection[0].potential, 105);
+    assert.equal(i.projection[1].potential, 100);
   });
-  test(`${root}: previous period is inclusive, zero base is null and all disables comparison`, async () => {
+  test(`${root}: previous equal-length window uses calendar payments and handles all/empty`, async () => {
     const { buildB2BDashboardAnalytics: build } = await analytics;
-    const i = build([row({ actualCloseDate: '2026-10-10' })], { now, period: 'month' }).revenueInsights;
-    assert.equal(i.comparison.start, '2026-09-17'); assert.equal(i.comparison.end, '2026-09-30');
-    assert.equal(i.comparison.days, 14); assert.equal(i.comparison.metrics.activeMrr.percent, null);
-    assert.equal(i.comparison.metrics.total.delta, 150);
-    assert.equal(build([], { now, period: 'all' }).revenueInsights.comparison.available, false);
-    const comparison = build([row()], { now, period: 'month' }).revenueInsights.comparison;
-    assert.equal(comparison.metrics.activeMrr.previous, 100); assert.equal(comparison.metrics.activeMrr.delta, 0);
+    const i = build([row({})], { now, period: '30d' }).revenueInsights;
+    assert.equal(i.comparison.days, 30);
+    assert.equal(i.comparison.metrics.periodRecurring.previous, 100);
+    assert.equal(i.comparison.metrics.periodRecurring.current, 100);
+    assert.equal(i.comparison.metrics.periodRecurring.percent, 0);
+    const empty = build([], { now, period: 'all' }).revenueInsights;
+    assert.equal(empty.comparison.available, false);
+    assert.equal(empty.projection.length, 12);
+    assert.equal(empty.expirations.rows.length, 0);
+    assert.ok(empty.monthly.every(r => r.total === 0));
   });
-  test(`${root}: future complete months, probability, exclusions and term end`, async () => {
+  test(`${root}: month-end expiry and projections clamp dates and exclude lost/overdue deals`, async () => {
     const { buildB2BDashboardAnalytics: build } = await analytics;
     const i = build([
-      row({ actualCloseDate: '2026-10-31', contractPeriodMonths: 2 }),
-      row({ id: 'open', stage: 'LEAD', expectedCloseDate: '2026-10-20', probability: 50, contractPeriodMonths: 2 }),
-      row({ id: 'product', stage: 'LEAD', revenueType: 'PONTUAL', totalProductsValue: 200, setupValue: 20, expectedCloseDate: '2026-11-01', probability: 120 }),
-      row({ stage: 'LEAD', expectedCloseDate: null }), row({ stage: 'LEAD', expectedCloseDate: '2026-10-14' }),
-      row({ stage: 'LOST', expectedCloseDate: '2026-11-01', probability: 100 }), row({ actualCloseDate: null })
-    ], { now }).revenueInsights;
-    assert.equal(i.projection.length, 12); assert.equal(i.projectionPeriod.start, '2026-11-01'); assert.equal(i.projectionPeriod.end, '2027-10-31');
-    assert.equal(i.projection[0].recurring, 100); assert.equal(i.projection[1].recurring, 0);
-    assert.equal(i.projection[0].potential, 270); assert.equal(i.projection[1].potential, 0);
-    assert.equal(i.projection[0].total, 100); assert.equal(i.projection[0].setup, 0);
-    assert.deepEqual(i.exclusions, { undatedWins: 1, unscheduledOpen: 2 });
-  });
-  test(`${root}: end-of-month installments and cumulative expirations`, async () => {
-    const { buildB2BDashboardAnalytics: build } = await analytics;
-    const feb = build([row({ actualCloseDate: '2026-01-31', contractPeriodMonths: 2 })], { now: new Date('2026-02-28T15:00:00Z'), period: 'month' });
-    assert.equal(feb.revenueInsights.monthly[0].recurring, 100);
-    const result = build([row({ actualCloseDate: '2025-11-03' })], { now });
-    assert.deepEqual(result.revenueInsights.expirations.bands.map(b => b.count), [1, 1, 1]);
-    assert.equal(result.revenueInsights.expirations.rows[0].days, 20);
-    const expired = build([row({ actualCloseDate: '2025-11-03' })], { now: new Date('2026-11-03T15:00:00Z') });
-    assert.equal(expired.revenue.activeMrr, 0); assert.equal(expired.revenueInsights.expirations.rows.length, 0);
+      row({ actualCloseDate: '2026-01-31', projectMonths: 2 }),
+      row({ id: 'lost', stage: 'LOST', expectedCloseDate: '2026-03-01', value: 99999 }),
+      row({ id: 'overdue', stage: 'PROPOSAL', expectedCloseDate: '2026-02-01' })
+    ], { now: new Date('2026-02-28T15:00:00Z'), period: 'month' }).revenueInsights;
+    assert.equal(i.monthly[0].recurring, 100);
+    assert.equal(i.expirations.rows[0].end, '2026-03-31');
+    assert.equal(i.expirations.bands[0].count, 0);
+    assert.equal(i.expirations.bands[1].count, 1);
+    assert.equal(i.projection[0].recurring, 0);
+    assert.ok(i.projection.every(r => r.potential === 0));
+    assert.equal(i.exclusions.unscheduledOpen, 1);
   });
 }

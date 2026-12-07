@@ -4,7 +4,7 @@ import { Building2, Flame, Plus, Sparkles, Users, Mail, Phone, MapPin, Globe, Fi
 
 import PageHeader from '../components/PageHeader';
 import SellerProfile from '../components/SellerProfile';
-import AnimatedStats from '../components/AnimatedStats';
+import DashboardKPICard from '../components/DashboardKPICard';
 import ModernTable from '../components/ModernTable';
 import Modal from '../components/Modal';
 import CompanyDocuments from '../components/CompanyDocuments';
@@ -19,6 +19,12 @@ const normalizeClientType = (value, fallback = 'B2B') => {
 };
 
 const sectorLabel = (clientType) => (normalizeClientType(clientType) === 'B2G' ? 'Governo' : 'Privado');
+
+const BRAZIL_UFS = [
+  'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO',
+  'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI',
+  'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO',
+];
 
 const initialFormData = (clientType = 'B2B') => ({
   name: '',
@@ -694,11 +700,11 @@ export default function Empresas({ clientType = 'B2B' }) {
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4 mb-8">
-        <AnimatedStats title="Total" value={kpis.total} subtitle={`${entityLabelPlural} cadastrados`} icon={Building2} color="blue" />
-        <AnimatedStats title="Leads" value={kpis.leads} subtitle="Novas oportunidades" icon={Users} color="purple" />
-        <AnimatedStats title="Ativos" value={kpis.active} subtitle="Clientes em andamento" icon={Users} color="green" />
-        <AnimatedStats title="Hot" value={kpis.hot} subtitle="Score 80+" icon={Flame} color="red" />
-        <AnimatedStats title="Warm" value={kpis.warm} subtitle="Score 60-79" icon={Sparkles} color="yellow" />
+        <DashboardKPICard title="Total" value={kpis.total} subtitle={`${entityLabelPlural} cadastrados`} icon={Building2} color="blue" />
+        <DashboardKPICard title="Leads" value={kpis.leads} subtitle="Novas oportunidades" icon={Users} color="purple" />
+        <DashboardKPICard title="Ativos" value={kpis.active} subtitle="Clientes em andamento" icon={Users} color="green" />
+        <DashboardKPICard title="Hot" value={kpis.hot} subtitle="Score 80+" icon={Flame} color="red" />
+        <DashboardKPICard title="Warm" value={kpis.warm} subtitle="Score 60-79" icon={Sparkles} color="yellow" />
       </div>
 
       <ModernTable
@@ -829,6 +835,31 @@ export default function Empresas({ clientType = 'B2B' }) {
                 onChange={(e) => setFormData({ ...formData, website: e.target.value })}
                 className="crm-input"
               />
+            </div>
+
+            <div>
+              <label className="block text-sm font-semibold text-[var(--crm-ink)] mb-2">Cidade</label>
+              <input
+                type="text"
+                placeholder="Ex: Curitiba"
+                value={formData.city}
+                onChange={(e) => setFormData({ ...formData, city: e.target.value })}
+                className="crm-input"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-semibold text-[var(--crm-ink)] mb-2">Estado (UF)</label>
+              <select
+                value={formData.state}
+                onChange={(e) => setFormData({ ...formData, state: e.target.value })}
+                className="crm-input"
+              >
+                <option value="">Selecionar UF</option>
+                {BRAZIL_UFS.map((uf) => (
+                  <option key={uf} value={uf}>{uf}</option>
+                ))}
+              </select>
             </div>
           </div>
 
@@ -1133,14 +1164,14 @@ export default function Empresas({ clientType = 'B2B' }) {
                       Estatísticas
                     </h4>
                     <div className="grid grid-cols-2 gap-4">
-                      <div className="crm-panel-muted p-4 text-center">
-                        <div className="text-2xl font-bold text-[var(--crm-ink)]">
+                      <div className="nex-stat-surface crm-panel-muted p-4 text-center">
+                        <div className="text-2xl font-bold text-[var(--crm-ink)]" data-stat-value>
                           {viewingCompany._count?.opportunities ?? 0}
                         </div>
                         <div className="text-xs text-[var(--crm-muted)] mt-1">Oportunidades</div>
                       </div>
-                      <div className="crm-panel-muted p-4 text-center">
-                        <div className="text-2xl font-bold text-[var(--crm-ink)]">
+                      <div className="nex-stat-surface crm-panel-muted p-4 text-center">
+                        <div className="text-2xl font-bold text-[var(--crm-ink)]" data-stat-value>
                           {viewingCompany.createdAt 
                             ? new Date(viewingCompany.createdAt).toLocaleDateString('pt-BR')
                             : '-'

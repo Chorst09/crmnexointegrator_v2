@@ -299,12 +299,6 @@ router.get('/arquivos/:cnpj/:ano/:seq/download/:docSeq', async (req, res) => {
 
   } catch (err) {
     console.error('[download-persist] Erro:', err.message);
-    // Fallback seguro: redireciona para a URL original
-    try {
-      const arquivos = await getArquivosForEdital(cleanCnpj, cleanAno, cleanSeq);
-      const arq = arquivos.find(a => Number(a.sequencialDocumento) === cleanDocSeq);
-      if (arq?.url) return res.redirect(302, arq.url);
-    } catch (_) {}
     return res.status(502).json({ error: 'Erro ao baixar o arquivo.', detail: err.message });
   }
 });

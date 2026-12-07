@@ -177,76 +177,76 @@ model Product {
 
 // === FUNIL DE VENDAS ===
 model Opportunity {
-  contracts Contract[]
-  id              String   @id @default(uuid())
-  number          String?  @unique
-  title           String
-  projectName     String?
-  projectClientType String?
-  negotiationType String?
+  id                    String      @id @default(uuid())
+  number                String?     @unique
+  title                 String
+  projectName           String?
+  projectClientType     String?
+  negotiationType       String?
   projectClassification String?
-  projectTower    String?
-  projectDetail   String?
-  manufacturer    String?
-  licenseCount    Int?
-  contractMonths  Int?
-  monthlyValue    Float?
-  installationFee Float?
-  leadSourceDetail String?
-  importSource    String?
-  importSourceRow Int?
-  projectType     String   @default("SINGLE")
-  projectMonths   Int?
-  description     String?
-  value           Float
-  probability     Int      @default(50)
-  stage           Stage
-  b2gStage        String?
-  source          LeadSource?
-  leadEntryDate   DateTime @default(now())
-  expectedCloseDate DateTime?
-  actualCloseDate DateTime?
-  customerTurnDate DateTime?
-  exitDate        DateTime?
-  lossReason      String?
-  stageDecisionDetails Json?
-  notes           String?
-  revenueType String?
-  contractPeriodMonths Int?
+  projectTower          String?
+  projectDetail         String?
+  manufacturer          String?
+  licenseCount          Int?
+  contractMonths        Int?
+  monthlyValue          Float?
+  installationFee       Float?
+  leadSourceDetail      String?
+  importSource          String?
+  importSourceRow       Int?
+  projectType           String      @default("SINGLE")
+  projectMonths         Int?
+  description           String?
+  value                 Float
+  probability           Int         @default(50)
+  stage                 Stage
+  b2gStage              String?
+  source                LeadSource?
+  leadEntryDate         DateTime    @default(now())
+  expectedCloseDate     DateTime?
+  actualCloseDate       DateTime?
+  customerTurnDate      DateTime?
+  exitDate              DateTime?
+  lossReason            String?
+  stageDecisionDetails  Json?
+  notes                 String?
+  revenueType           String?
+  contractPeriodMonths  Int?
   monthlyRecurringValue Float?
-  totalContractValue Float?
-  totalProductsValue Float?
-  setupValue Float?
-  contactName     String?
-  contactFullName String?
-  contactEmail    String?
-  contactPhone    String?
+  totalContractValue    Float?
+  totalProductsValue    Float?
+  setupValue            Float?
+  contactName           String?
+  contactFullName       String?
+  contactEmail          String?
+  contactPhone          String?
   
   // Relacionamentos
-  companyId String
-  company   Company @relation(fields: [companyId], references: [id])
-  ownerId   String
-  owner     User    @relation(fields: [ownerId], references: [id])
-  tenantCompanyId String?
-  tenantCompany TenantCompany? @relation(fields: [tenantCompanyId], references: [id], onDelete: SetNull)
+  companyId             String?
+  company               Company?    @relation(fields: [companyId], references: [id])
+  ownerId               String?
+  owner                 User?       @relation(fields: [ownerId], references: [id])
+  tenantCompanyId       String?
+  tenantCompany         TenantCompany? @relation(fields: [tenantCompanyId], references: [id], onDelete: SetNull)
   
-  products    OpportunityProduct[]
-  activities  Activity[]
-  proposals   Proposal[]
-  commission  Commission?
-  competitors CompetitorComparison[]
-  preSalesRequests PreSalesRequest[]
-  integrationOrders IntegrationOrder[]
-  followUps   OpportunityFollowUp[]
-  project     Project?
-  attentionPoints OpportunityAttentionPoint[]
-  learnings       OpportunityLearning[]
-  kickoffMeetings KickoffMeeting[]
+  contracts             Contract[]
+  products              OpportunityProduct[]
+  activities            Activity[]
+  proposals             Proposal[]
+  commission            Commission?
+  competitors           CompetitorComparison[]
+  preSalesRequests      PreSalesRequest[]
+  integrationOrders     IntegrationOrder[]
+  followUps             OpportunityFollowUp[]
+  project               Project?
+  attentionPoints       OpportunityAttentionPoint[]
+  learnings             OpportunityLearning[]
+  kickoffMeetings       KickoffMeeting[]
 
-  companyDocuments CompanyDocument[]
+  companyDocuments      CompanyDocument[]
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
 
   @@index([b2gStage])
   @@index([tenantCompanyId])
@@ -1547,6 +1547,7 @@ enum Role {
   USER
   PRE_SALES
   USER_B2B
+  USER_B2G
 }
 
 enum Stage {
@@ -1599,13 +1600,6 @@ enum ActivityStatus {
   IN_PROGRESS
   COMPLETED
   CANCELLED
-}
-
-enum Priority {
-  LOW
-  MEDIUM
-  HIGH
-  URGENT
 }
 
 enum ProposalStatus {
@@ -2044,6 +2038,13 @@ model ProjectMilestone {
   @@index([status])
 }
 
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
 model ProjectTask {
   id              String   @id @default(uuid())
   projectId       String
@@ -2451,33 +2452,24 @@ model SimulatorLicitacao {
 // === MÓDULO SIMULADOR - PROPOSTAS ===
 model SimulatorProposal {
   id                  String   @id @default(uuid())
-  base_id             String   @map("base_id")
+  baseId              String
   version             Int      @default(1)
   title               String
   client              String
-  type                String   @default("STANDARD")
-  value               Decimal  @default(0) @db.Decimal(15, 4)
+  type                String
+  value               Float    @default(0)
   status              String   @default("Rascunho")
-  forecast_temperature Float?  @map("forecast_temperature")
-  
-  // Campos JSON que armazenam dados estruturados
-  metadata            Json     @default("{}")
-  account_manager     String?  @map("account_manager")
-  
-  // Identificação
-  distributor_id      String?  @map("distributor_id")
-  created_by          String?  @map("created_by")
-  
-  // Timestamps
-  created_at          DateTime @default(now()) @map("created_at")
-  updated_at          DateTime @updatedAt @map("updated_at")
+  forecastTemperature Float?
+  metadata            Json?
+  createdBy           String
+  accountManager      String?
+  distributorId       String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
-  @@unique([base_id, version])
-  @@index([base_id])
+  @@index([baseId])
+  @@index([createdBy])
   @@index([type])
-  @@index([status])
-  @@index([created_by])
-  @@map("simulator_proposal")
 }
 
 // === TABELA DE AUDITORIA CORPORATIVA (AUDIT_LOGS) ===

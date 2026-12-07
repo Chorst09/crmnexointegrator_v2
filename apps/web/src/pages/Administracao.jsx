@@ -1,4 +1,5 @@
 import DriveBackup from '../components/DriveBackup';
+import LocalBackupRestore from '../components/LocalBackupRestore';
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import ModernTable from '../components/ModernTable';
@@ -170,6 +171,7 @@ const SETTINGS_TABS = [
   { id: 'avisos', label: 'Avisos', icon: '🔔' },
   { id: 'seguranca', label: 'Segurança', icon: '🔒' },
   { id: 'backup', label: 'Backup', icon: '💾' },
+  { id: 'restaurar_backup', label: 'Restaurar Backup', icon: '♻️', adminOnly: true },
   { id: 'usuarios_acessos', label: 'Usuários e Acessos', icon: '👥' },
   { id: 'gestao_empresas', label: 'Gestão de Empresas', icon: '🏛️', masterOnly: true, adminRouteOnly: true },
   { id: 'licenciamento', label: 'Administração de Licenças', icon: '🛡️', masterOnly: true, adminRouteOnly: true }
@@ -2723,12 +2725,12 @@ export default function Administracao() {
                   <div className="flex items-center gap-2 text-[rgb(var(--crm-ink-rgb)_/_1)]">
                     <span className="font-semibold text-[rgb(var(--crm-muted-rgb)_/_1)]">🌐 Domínio Produção:</span>
                     <a
-                      href="http://double.chorstconsult.com.br"
+                      href="http://nexos.chorstconsult.com.br"
                       target="_blank"
                       rel="noreferrer"
                       className="text-cyan-700 dark:text-cyan-400 underline font-mono hover:text-cyan-700 dark:hover:text-cyan-300"
                     >
-                      http://double.chorstconsult.com.br
+                      http://nexos.chorstconsult.com.br
                     </a>
                   </div>
                   <div className="flex items-center gap-2 text-[rgb(var(--crm-ink-rgb)_/_1)] font-mono text-[11px]">
@@ -2962,6 +2964,8 @@ export default function Administracao() {
           )}
         </div>
       )}
+
+      {activeTab === 'restaurar_backup' && <LocalBackupRestore />}
 
       {activeTab === 'usuarios_acessos' && (
         <ModernTable
@@ -3518,10 +3522,10 @@ export default function Administracao() {
                 {licensingPlans.map((plan) => (
                   <div
                     key={plan.id}
-                    className="rounded-xl border border-[var(--crm-border)] dark:border-blue-500/20 p-4 bg-[rgb(var(--crm-surface-rgb)_/_0.4)] dark:bg-[rgb(var(--crm-surface-2-rgb)_/_0.35)]"
+                    className="nex-stat-surface rounded-xl border border-[var(--crm-border)] dark:border-blue-500/20 p-4 bg-[rgb(var(--crm-surface-rgb)_/_0.4)] dark:bg-[rgb(var(--crm-surface-2-rgb)_/_0.35)]"
                   >
                     <div className="text-sm font-semibold text-[rgb(var(--crm-ink-rgb)_/_1)] dark:text-[rgb(var(--crm-ink-rgb)_/_1)]">{plan.name}</div>
-                    <div className="text-2xl font-bold text-[rgb(var(--crm-ink-rgb)_/_1)] dark:text-[rgb(var(--crm-ink-rgb)_/_1)] mt-1">
+                    <div className="text-2xl font-bold text-[rgb(var(--crm-ink-rgb)_/_1)] dark:text-[rgb(var(--crm-ink-rgb)_/_1)] mt-1" data-stat-value>
                       {Number(plan.price || 0).toLocaleString('pt-BR', {
                         style: 'currency',
                         currency: plan.currency || 'BRL'

@@ -1,3 +1,4 @@
+import { buildB2BRevenueInsights } from './b2bRevenueInsights.js';
 const DAY = 86400000;
 const STAGES = ['LEAD', 'QUALIFICATION', 'DIAGNOSIS', 'PROPOSAL', 'NEGOTIATION', 'WON', 'LOST'];
 const LABELS = { LEAD: 'Lead', QUALIFICATION: 'Qualificação', DIAGNOSIS: 'Diagnóstico', PROPOSAL: 'Proposta', NEGOTIATION: 'Negociação', WON: 'Ganhas', LOST: 'Perdidas' };
@@ -59,21 +60,24 @@ export function buildB2BDashboardAnalytics(opportunities = [], { period = 'year'
   const range = getB2BPeriod(period, now, opportunities);
   const inPeriod = value => value && value >= range.start && value <= range.end;
   const rows = opportunities.map(item => {
-    if (item.revenueType === 'MENSAL') item = { ...item, projectType: 'MONTHLY', projectMonths: item.contractPeriodMonths || item.projectMonths || item.contractMonths, monthlyValue: item.monthlyRecurringValue ?? item.monthlyValue, value: item.totalContractValue ?? item.value };
-    if (item.revenueType === 'PONTUAL') item = { ...item, projectType: 'SINGLE', value: item.totalProductsValue ?? item.value, installationFee: item.setupValue ?? item.installationFee };
-    const entry = date(item.leadEntryDate) || date(item.createdAt);
-    const closed = date(item.actualCloseDate) || (item.stage === 'LOST' ? date(item.exitDate) : null);
-    const updated = date(item.updatedAt);
-    const expected = date(item.expectedCloseDate);
-    const monthly = item.projectType === 'MONTHLY';
+    // Normalizar dados de receita recorrente vs pontual
+    // Se revenueType é MENSAL, usar monthlyValue como base
+    // Se for PONTUAL, usar value como base
+    const monthly = item.projectType === 'MONTHLY' || item.revenueType === 'MENSAL';
     const months = Math.max(1, Math.trunc(number(item.projectMonths || item.contractMonths) || 12));
     const monthlyValue = item.monthlyValue !== null && item.monthlyValue !== undefined && item.monthlyValue !== ''
       ? Math.max(0, number(item.monthlyValue)) : Math.max(0, number(item.value)) / months;
     const setup = Math.max(0, number(item.installationFee));
     const value = monthly ? monthlyValue * months : Math.max(0, number(item.value)) + setup;
+    
+    const entry = date(item.leadEntryDate) || date(item.createdAt);
+    const closed = date(item.actualCloseDate) || (item.stage === 'LOST' ? date(item.exitDate) : null);
+    const updated = date(item.updatedAt);
+    const expected = date(item.expectedCloseDate);
     const age = entry && entry <= range.end ? Math.floor((range.end - entry) / DAY) : null;
     const idle = updated && updated <= range.end ? Math.floor((range.end - updated) / DAY) : null;
     const overdue = expected && expected < range.end ? Math.floor((range.end - expected) / DAY) : 0;
+    
     return { ...item, __monthly: monthly, __months: months, __monthlyValue: monthlyValue, __setup: setup, __stage: item.stage, __stageLabel: LABELS[item.stage] || item.stage, __entry: entry, __closed: closed, __expected: expected, __value: value, __probability: probability(item.probability), __weightedValue: value * probability(item.probability) / 100, __ageDays: age, __idleDays: idle, __overdueDays: overdue };
   });
   const open = rows.filter(row => !['WON', 'LOST'].includes(row.stage));
@@ -181,9 +185,31 @@ export function buildB2BDashboardAnalytics(opportunities = [], { period = 'year'
     __riskReason: row.__overdueDays > 0 ? `Fechamento previsto atrasado há ${row.__overdueDays} dias` : row.__idleDays >= 30 ? `Sem atualização há ${row.__idleDays} dias` : !row.__expected ? 'Sem previsão de fechamento' : row.__value <= 0 ? 'Valor comercial não informado' : ''
   })).filter(row => row.__riskPriority > 0).sort((a, b) => b.__riskPriority - a.__riskPriority || b.__overdueDays - a.__overdueDays || b.__value - a.__value).slice(0, 5);
   const sourceRows = group(rows.map(row => ({ ...row, __source: row.leadSourceDetail || row.source })), '__source');
+  
+  let revenueInsights;
+  try {
+    revenueInsights = buildB2BRevenueInsights(rows, range, period);
+  } catch (error) {
+    console.error('[buildB2BDashboardAnalytics] Error building revenue insights:', error.message);
+    console.error('[buildB2BDashboardAnalytics] Stack:', error.stack);
+    console.error('[buildB2BDashboardAnalytics] Period:', period, 'Range:', { start: key(range.start), end: key(range.end) });
+    console.error('[buildB2BDashboardAnalytics] Sample rows:', rows.slice(0, 2).map(r => ({
+      id: r.id,
+      __closed: r.__closed,
+      __monthly: r.__monthly,
+      __months: r.__months,
+      __monthlyValue: r.__monthlyValue,
+      __setup: r.__setup,
+      __value: r.__value,
+      stage: r.stage
+    })));
+    throw error;
+  }
+  
   return {
     period: { start: key(range.start), end: key(range.end), daily: range.daily },
     revenue,
+    revenueInsights,
     kpis: {
       totalOpportunities: rows.length, openOpportunities: open.length, wonOpportunities: won.length, lostOpportunities: lost.length,
       activeLeads: open.filter(row => row.stage === 'LEAD').length, pipelineValue: round(sum(open, '__value')), weightedPipelineValue: round(sum(open, '__weightedValue')),

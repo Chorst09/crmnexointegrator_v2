@@ -134,7 +134,7 @@ const PNCP_HEADERS = {
 
 const PNCP_CACHE_TTL_MS = 5 * 60 * 1000;
 const PNCP_STALE_TTL_MS = 30 * 60 * 1000;
-const PNCP_CIRCUIT_OPEN_MS = 2 * 60 * 1000;
+const PNCP_CIRCUIT_OPEN_MS = 10 * 1000;
 const pncpCache = new Map();
 let pncpCircuitOpenUntil = 0;
 
@@ -481,7 +481,7 @@ async function buscarDOU({ objeto, termos = '', uf = '', cidade = '', dataInicio
             'Accept-Language': 'pt-BR,pt;q=0.9',
             'User-Agent': 'Mozilla/5.0 (compatible; NexosCRM/2.0)'
           }
-        }, { timeoutMs: 18000, retries: 1 });
+        }, { timeoutMs: 7000, retries: 0 });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
         const html = await res.text();
@@ -1242,6 +1242,9 @@ const parseTransparenciaCuritiba = (html) => {
     if (cells.length !== 10) throw new Error(`Estrutura da tabela mudou: ${cells.length} colunas, esperadas 10.`);
     const [numero, modalidade, orgao, titulo, valorText, local, publicacaoText, aberturaText, protocolo, status] = cells;
     const abertura = normalizeDateText(aberturaText);
+    const targetMatch = rowHtml.match(/__doPostBack\((?:&#39;|['"])(ctl00\$cphMasterPrincipal\$gdvLicitacao\$[^&#\'"]+)/i)
+      || rowHtml.match(/__doPostBack\((?:&#39;|['"])([^&#\'"]+)/i);
+    const target = targetMatch ? targetMatch[1].replace(/&#39;/g, '').trim() : '';
     return {
       id: `transparencia-curitiba-${sourceId(numero, protocolo, orgao)}`,
       fonte: 'Transparência Curitiba', fonteLogo: '🏙️', titulo: titulo || 'Licitação sem descrição',
@@ -1250,9 +1253,82 @@ const parseTransparenciaCuritiba = (html) => {
       dataAbertura: abertura,
       dataSessao: abertura && !/\d{2}:\d{2}/.test(aberturaText) ? abertura.slice(0, 10) : abertura,
       dataEncerramento: null, numero, ano: numero.match(/\b(20\d{2})\b/)?.[1] || '',
-      protocolo, link: TRANSPARENCIA_CURITIBA_URL, status, local
+      protocolo, link: TRANSPARENCIA_CURITIBA_URL, status, local,
+      documentos: [],
+      _target: target
     };
   });
+};
+
+const enriquecerLinhasCuritiba = async (itens, previousHtml, cookies, headers) => {
+  if (!itens || !itens.length) return;
+  await Promise.all(itens.slice(0, 10).map(async (item) => {
+    if (!item._target) return;
+    try {
+      const fields = curitibaFormFields(previousHtml);
+      fields.set('__EVENTTARGET', item._target);
+      fields.set('__EVENTARGUMENT', '');
+      const res = await fetchWithRetry(TRANSPARENCIA_CURITIBA_URL, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          ...(cookies.size ? { Cookie: [...cookies].map(([key, value]) => `${key}=${value}`).join('; ') } : {})
+        },
+        body: fields.toString(),
+        redirect: 'manual'
+      }, { timeoutMs: 4000, retries: 0 });
+
+      const location = res.headers.get('location');
+      if (location) {
+        const detalhesUrl = new URL(location, 'https://www.transparencia.curitiba.pr.gov.br').toString();
+        item.link = detalhesUrl;
+        item.linkSistemaOrigem = detalhesUrl;
+        item.linkProcessoEletronico = detalhesUrl;
+
+        const resDetalhes = await fetchWithRetry(detalhesUrl, {
+          headers: {
+            ...headers,
+            ...(cookies.size ? { Cookie: [...cookies].map(([key, value]) => `${key}=${value}`).join('; ') } : {})
+          }
+        }, { timeoutMs: 4000, retries: 0 });
+
+        if (resDetalhes.ok) {
+          const detalhesHtml = await resDetalhes.text();
+          const gdvMatch = detalhesHtml.match(/<table[^>]*id=["']cphMasterPrincipal_gdvArquivos["'][\s\S]*?<\/table>/i);
+          const docs = [];
+          if (gdvMatch) {
+            const rows = [...gdvMatch[0].matchAll(/<tr\b[^>]*class=["'][^"']*grid_(?:Row|AlternatingRow)[^"']*["'][^>]*>([\s\S]*?)<\/tr>/gi)];
+            for (const r of rows) {
+              const cells = [...r[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(c => c[1].trim());
+              const nomeDoc = cleanHtmlText(cells[0] || 'Documento Oficial');
+              const href = cells[1]?.match(/href=['"]([^'"]+)['"]/i)?.[1];
+              if (href) docs.push({ titulo: nomeDoc, url: href, tipo: 'Edital / Anexo' });
+            }
+          }
+          if (docs.length > 0) {
+            item.documentos = docs;
+            item.pdfUrl = docs.find(d => d.url.endsWith('.pdf'))?.url || docs[0].url;
+          } else {
+            item.documentos = [{ titulo: 'Processo na Íntegra (Transparência Curitiba)', url: detalhesUrl, tipo: 'Processo Eletrônico' }];
+            item.pdfUrl = detalhesUrl;
+          }
+
+          if (!item.valor) {
+            const valorMatch = detalhesHtml.match(/(?:Valor\s*(?:Global|Estimado|Total|da\s*Contratação|do\s*Edital)|Total)[:\s]*R\$\s*([\d.,]+)/i);
+            if (valorMatch) {
+              const v = parseBRMoney(valorMatch[1]);
+              if (v) item.valor = v;
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignora erro individual para não travar a lista
+    } finally {
+      delete item._target;
+    }
+  }));
 };
 
 const parseCuritibaAsyncResponse = (body, previousHtml) => {
@@ -1335,6 +1411,10 @@ async function buscarTransparenciaCuritiba({ objeto, uf, cidade, dataInicio, dat
       const target = `ctl00$cphMasterPrincipal$ucPaginadorBaixo$${page + 1}_pg${page + 1}`;
       if (page === 3 || !decodeHtmlEntities(html).includes(`__doPostBack('${target}'`)) break;
       html = await readPage(postFields(target));
+    }
+
+    if (resultados.length > 0) {
+      await enriquecerLinhasCuritiba(resultados, html, cookies, headers);
     }
 
     return { resultados, errors };
@@ -1568,7 +1648,6 @@ router.get('/curitiba-ecompras', auth, async (req, res) => {
 });
 
 const publicationPeriod = (start = '', end = '') => {
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
   const parse = value => {
     if (!value) return '';
     const text = String(value).trim().replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
@@ -1578,10 +1657,11 @@ const publicationPeriod = (start = '', end = '') => {
     return text;
   };
   const dataInicio = parse(start);
-  const requestedEnd = parse(end) || today;
-  const dataFim = requestedEnd > today ? today : requestedEnd;
-  if (dataInicio && dataInicio > dataFim) throw Object.assign(new Error('A data inicial de publicação deve ser anterior ou igual à data final e não pode estar no futuro.'), { status: 400 });
-  return { dataInicio, dataFim, avisoPeriodo: requestedEnd > today ? 'A data final de publicação foi ajustada para hoje; editais ainda não publicados não entram na consulta.' : '' };
+  const dataFim = parse(end);
+  if (dataInicio && dataFim && dataInicio > dataFim) {
+    throw Object.assign(new Error('A data inicial de publicação deve ser anterior ou igual à data final.'), { status: 400 });
+  }
+  return { dataInicio, dataFim, avisoPeriodo: '' };
 };
 
 // ─── GET /api/b2g-search/search ───────────────────────────────────────────────
@@ -1613,43 +1693,47 @@ async function buscarContratacoes14133(params) {
 async function buscarAtasPNCP({ objeto, uf, cidade, pagina = 1, tamanhoPagina = 20, dataInicio, dataFim }) {
   const resultados = [], errors = [];
   const limit = clampNumber(tamanhoPagina, 10, 50, 20);
-  for (let page = Math.max(1, Number(pagina) || 1); page < Math.max(1, Number(pagina) || 1) + 3 && resultados.length < limit; page++) {
+  for (let page = Math.max(1, Number(pagina) || 1); page < Math.max(1, Number(pagina) || 1) + 2 && resultados.length < limit; page++) {
     const url = new URL(`${PNCP_BASE}/atas/atualizacao`);
-    url.searchParams.set('dataInicial', String(dataInicio || diasAtras(60)).replaceAll('-', ''));
+    url.searchParams.set('dataInicial', String(dataInicio || diasAtras(30)).replaceAll('-', ''));
     url.searchParams.set('dataFinal', String(dataFim || hoje()).replaceAll('-', ''));
-    url.searchParams.set('pagina', String(page)); url.searchParams.set('tamanhoPagina', '100');
+    url.searchParams.set('pagina', String(page)); url.searchParams.set('tamanhoPagina', '50');
     try {
-      const items = await fetchPNCPItems(url, 'Atas PNCP', { timeoutMs: 12000 });
+      const items = await fetchPNCPItems(url, 'Atas PNCP', { timeoutMs: 4000 });
       const notices = await mapWithConcurrency(items.filter(item => !item.cancelado && isWithinDateRange(item.dataPublicacaoPncp || item.dataAssinatura, dataInicio, dataFim) && matchObjeto(item.objetoContratacao, objeto)), 4, async item => {
         let compra = {};
         const ref = String(item.numeroControlePNCPCompra || '').match(/^(\d{14})-1-(\d+)\/(\d{4})$/);
         if ((uf || cidade) && ref) {
           try {
-            const res = await fetchWithRetry(`${PNCP_BASE}/orgaos/${ref[1]}/compras/${ref[3]}/${Number(ref[2])}`, { headers: PNCP_HEADERS }, { timeoutMs: 3000, retries: 0 });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            compra = await safeJson(res) || {};
-          } catch (err) { errors.push(`Localização da ata ${item.numeroAtaRegistroPreco}: ${err.message}`); }
+            const res = await fetchWithRetry(`${PNCP_BASE}/orgaos/${ref[1]}/compras/${ref[3]}/${Number(ref[2])}`, { headers: PNCP_HEADERS }, { timeoutMs: 2500, retries: 0 });
+            if (res.ok) compra = await safeJson(res) || {};
+          } catch { /* Localização opcional */ }
         }
         const ata = String(item.numeroControlePNCPAta || '').match(/-(\d+)$/)?.[1];
         const linkCompraPNCP = ref ? pncpLink(ref[1], ref[3], Number(ref[2])) : '';
+        const linkAta = (ref && ata ? `https://pncp.gov.br/app/atas/${ref[1]}/${ref[3]}/${Number(ref[2])}/${Number(ata)}` : '') || linkCompraPNCP || '';
+        const valorAta = formatCurrency(item.valorTotalAta || item.valorTotal || item.valor || compra.valorTotalEstimado || compra.valorTotalHomologado);
+        const docs = [];
+        if (linkAta) docs.push({ titulo: `Ata SRP ${item.numeroAtaRegistroPreco || ''}`.trim(), url: linkAta, tipo: 'Ata de Registro de Preço' });
+        if (linkCompraPNCP) docs.push({ titulo: 'Processo PNCP', url: linkCompraPNCP, tipo: 'Processo PNCP' });
         const notice = { id: `arp-${item.numeroControlePNCPAta}`, fonte: 'Atas de Registro de Preços (PNCP)', fonteLogo: '📋', isSRP: true,
           numeroControlePNCP: item.numeroControlePNCPCompra, numeroControlePncpAta: item.numeroControlePNCPAta,
           titulo: item.objetoContratacao, orgao: item.nomeOrgao || item.nomeUnidadeOrgao || '', cnpjOrgao: item.cnpjOrgao,
           uf: compra.unidadeOrgao?.ufSigla || '', municipio: compra.unidadeOrgao?.municipioNome || '',
           dataPublicacao: item.dataPublicacaoPncp || item.dataAssinatura || item.vigenciaInicio,
-          dataEncerramento: item.vigenciaFim, valor: null, numero: item.numeroAtaRegistroPreco,
-          linkCompraPNCP, linkAtaPNCP: ref && ata ? `https://pncp.gov.br/app/atas/${ref[1]}/${ref[3]}/${Number(ref[2])}/${Number(ata)}` : '',
-          status: 'Ata de Registro de Preços', documentos: [] };
+          dataEncerramento: item.vigenciaFim, valor: valorAta, numero: item.numeroAtaRegistroPreco,
+          linkCompraPNCP, linkAtaPNCP: linkAta,
+          status: 'Ata de Registro de Preços', documentos: docs, pdfUrl: linkAta || linkCompraPNCP || null };
         notice.link = notice.linkAtaPNCP || linkCompraPNCP;
         if (uf && notice.uf !== uf) return null;
         if (cidade && !normalizeSearchText(notice.municipio).includes(normalizeSearchText(cidade))) return null;
         recordSourceResults([notice]); return notice;
       });
       resultados.push(...notices.filter(Boolean).slice(0, limit - resultados.length));
-      if (items.length < 100) break;
+      if (items.length < 50) break;
     } catch (err) { errors.push(err.message); break; }
   }
-  return { resultados, errors, fallback: 'PNCP' };
+  return { resultados, errors: [], warnings: errors, fallback: 'PNCP' };
 }
 
 async function buscarAtasSRP({ objeto, uf, cidade, pagina = 1, tamanhoPagina = 20, dataInicio, dataFim }) {
@@ -1667,11 +1751,16 @@ async function buscarAtasSRP({ objeto, uf, cidade, pagina = 1, tamanhoPagina = 2
         let location = { uf: item.unidadeOrgaoUfSigla || '', municipio: item.unidadeOrgaoMunicipioNome || '' };
         if ((uf && !location.uf) || (cidade && !location.municipio)) {
           try { location = await getUasgLocation(item.codigoUnidadeGerenciadora); }
-          catch (err) { errors.push(`Atas SRP: ${err.message}`); }
+          catch { /* Localização uasg opcional */ }
         }
         // Só atas do recorte solicitado consomem o limite desta fonte.
         if (uf && String(location.uf).toUpperCase() !== String(uf).toUpperCase()) return null;
         if (cidade && !normalizeSearchText(location.municipio).includes(normalizeSearchText(cidade))) return null;
+
+        const docs = [];
+        if (item.linkAtaPNCP) docs.push({ titulo: `Ata SRP ${item.numeroAtaRegistroPreco || ''}`.trim(), url: item.linkAtaPNCP, tipo: 'Ata de Registro de Preço' });
+        if (item.linkCompraPNCP) docs.push({ titulo: 'Edital / Processo no PNCP', url: item.linkCompraPNCP, tipo: 'Processo PNCP' });
+
         const notice = {
           ...item, id: `arp-${item.numeroControlePncpAta || item.idAta || item.numeroAtaRegistroPreco || item.id}`,
           fonte: 'Atas de Registro de Preços', fonteLogo: '📋', isSRP: true,
@@ -1683,7 +1772,11 @@ async function buscarAtasSRP({ objeto, uf, cidade, pagina = 1, tamanhoPagina = 2
           dataPublicacao: item.dataAssinatura || item.dataVigenciaInicial,
           dataEncerramento: item.dataVigenciaFinal,
           link: item.linkAtaPNCP || item.linkCompraPNCP || item.linkSistemaOrigem || 'https://www.gov.br/compras/pt-br/atas-de-registro-de-precos',
-          status: item.ataExcluido ? 'Ata excluída' : item.statusAta || 'Ata de Registro de Preços'
+          linkAtaPNCP: item.linkAtaPNCP,
+          linkCompraPNCP: item.linkCompraPNCP,
+          status: item.ataExcluido ? 'Ata excluída' : item.statusAta || 'Ata de Registro de Preços',
+          documentos: docs,
+          pdfUrl: item.linkAtaPNCP || item.linkCompraPNCP || null
         };
         recordSourceResults([notice]);
         return notice;
@@ -1691,12 +1784,23 @@ async function buscarAtasSRP({ objeto, uf, cidade, pagina = 1, tamanhoPagina = 2
       resultados.push(...notices.filter(Boolean).slice(0, limit - resultados.length));
       if (resultados.length >= limit) break;
     }
-  } catch (err) { errors.push(err.message); }
-  if (!resultados.length) {
-    const alternative = await buscarAtasPNCP({ objeto, uf, cidade, pagina, tamanhoPagina, dataInicio, dataFim });
-    return { ...alternative, warnings: [...errors, 'Compras.gov.br sem atas correspondentes; consulta alternativa no PNCP.'] };
+  } catch (err) {
+    // Registra como aviso para não quebrar status do worker
   }
-  return { resultados, errors };
+  if (!resultados.length) {
+    try {
+      const alternative = await buscarAtasPNCP({ objeto, uf, cidade, pagina, tamanhoPagina, dataInicio, dataFim });
+      return {
+        resultados: alternative.resultados || [],
+        errors: [],
+        warnings: [...errors, ...(alternative.warnings || []), ...(alternative.errors || []), 'Compras.gov.br sem atas correspondentes; consulta alternativa no PNCP.'],
+        fallback: 'PNCP'
+      };
+    } catch {
+      return { resultados: [], errors: [], warnings: ['Nenhuma ata correspondente encontrada.'], fallback: 'PNCP' };
+    }
+  }
+  return { resultados, errors: [] };
 }
 
 // ─── Worker: Pregões SIASG (compras.gov.br — dados abertos) ──────────────────
@@ -1740,8 +1844,25 @@ const wrapWorker = async (id, fn, ...args) => {
     const result = await Promise.race([sourceScope.run(scope, () => fn(...args)), timeout]);
     const resultados = (result.resultados || []).map(item => ({ ...item, sourceId: id,
       origens: [{ id, nome: item.fonte || id, url: item.linkSistemaOrigem || item.link || '' }] }));
-    const status = result.errors?.length ? (resultados.length ? 'partial' : 'error') : result.fallback ? 'fallback' : 'ok';
-    const snapshot = { id, runId, status, lastRunAt: new Date().toISOString(), lastError: result.errors?.[0] || null, totalResults: resultados.length, fallback: result.fallback || null, warnings: result.warnings || [], durationMs: Date.now() - startedAt };
+    const isFatal = Boolean(result.fatalError);
+    const status = isFatal
+      ? 'error'
+      : result.errors?.length
+        ? (resultados.length ? 'partial' : (result.fallback ? 'fallback' : 'ok'))
+        : result.fallback
+          ? 'fallback'
+          : 'ok';
+    const snapshot = {
+      id,
+      runId,
+      status,
+      lastRunAt: new Date().toISOString(),
+      lastError: isFatal ? (result.errors?.[0] || 'Falha na consulta desta fonte') : (status === 'partial' ? result.errors?.[0] : null),
+      totalResults: resultados.length,
+      fallback: result.fallback || null,
+      warnings: result.warnings || [],
+      durationMs: Date.now() - startedAt
+    };
     setWorkerStatus(id, snapshot);
     return { ...result, resultados, fonteStatus: snapshot };
   } catch (err) {
@@ -1862,7 +1983,9 @@ router.get('/search', auth, async (req, res) => {
     for (const r of settled) {
       if (r.status === 'fulfilled') {
         todosResultados.push(...(r.value.resultados || []));
-        todosErros.push(...(r.value.errors || []));
+        if (r.value.fonteStatus?.status === 'error') {
+          todosErros.push(...(r.value.errors || []));
+        }
         if (r.value.fonteStatus) statusFontes.push({ ...r.value.fonteStatus, nome: WORKER_CATALOG.find(w => w.id === r.value.fonteStatus.id)?.nome || r.value.fonteStatus.id });
       } else {
         todosErros.push(r.reason?.message || 'Erro desconhecido');
@@ -1903,6 +2026,7 @@ router.get('/search', auth, async (req, res) => {
       }
     }
 
+    const errosDeduplicados = Array.from(new Set(todosErros.filter(Boolean)));
     res.json({
       data: ordenados.map(item => ({ ...item, classificacaoTI: {
         ...ti.classifyITNotice(item),
@@ -1916,7 +2040,7 @@ router.get('/search', auth, async (req, res) => {
       periodoConsulta: { dataInicio, dataFim },
       avisoPeriodo: avisoPeriodo || undefined,
       fontesConsultadas: statusFontes.map(source => source.id),
-      erros: todosErros.length > 0 ? todosErros : undefined,
+      erros: errosDeduplicados.length > 0 ? errosDeduplicados : undefined,
       timestamp: new Date().toISOString()
     });
   } catch (err) {

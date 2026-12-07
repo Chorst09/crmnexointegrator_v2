@@ -21,13 +21,34 @@
 
 const express = require('express');
 const crypto = require('crypto');
-const { inspectFile } = require('../lib/editalFileCache.cjs');
-const { analyzeFiles } = require('../lib/document-analysis.cjs');
+const { createAnalysisJobs } = require('../lib/analysis-jobs.cjs');
+const { inspectFile, createFileCache } = require('../lib/editalFileCache.cjs');
+const { analyzeFiles, analyzeTechnicalTRWithEquipment, setRuntimeGeminiKey, getConfiguredGeminiKey } = require('../lib/document-analysis.cjs');
+
 const { normalizeFicha, isSyntheticFicha, hasSampleRequirement } = require('../lib/ficha-normalizer.cjs');
 const router  = express.Router();
 const { prisma } = require('../lib/prisma.cjs');
 const { authenticateToken, requireRole } = require('../lib/auth.cjs');
 const { REPOSITORY_LICITACOES } = require('./editaisRepository.cjs');
+
+async function ensureGeminiKeyLoaded() {
+  const current = getConfiguredGeminiKey();
+  if (current) return current;
+  try {
+    await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS app_ai_settings (id TEXT PRIMARY KEY, gemini_api_key TEXT, updated_at TIMESTAMP DEFAULT NOW())`);
+    const rows = await prisma.$queryRawUnsafe(`SELECT gemini_api_key FROM app_ai_settings WHERE id = 'default' LIMIT 1`);
+    if (rows?.[0]?.gemini_api_key) {
+      setRuntimeGeminiKey(rows[0].gemini_api_key);
+      return rows[0].gemini_api_key;
+    }
+  } catch (e) {
+    console.warn('[ai-settings] Aviso ao carregar chave Gemini do banco:', e.message);
+  }
+  return '';
+}
+
+// Carrega chave Gemini salva no banco (se houver) ao iniciar o módulo
+ensureGeminiKeyLoaded();
 
 const USER_ALLOWED_ROLES = ['ADMIN', 'DIRECTOR', 'MANAGER', 'SELLER', 'PRE_SALES', 'USER', 'COMMERCIAL', 'MASTER'];
 
@@ -97,35 +118,64 @@ const generateOpportunityNumber = async (clientType = 'B2G', db = prisma) => {
 const buildFichaB2GDescription = (ficha) => {
   const risco = ficha.pontos_de_atencao_risco || {};
   const vistoria = risco.regras_vistoria || {};
+  const cl = (ficha.conlicitacao && typeof ficha.conlicitacao === 'object') ? ficha.conlicitacao : {};
+  const ident = cl.identificacao || {};
+  const orgaoResp = cl.orgao_responsavel || {};
+  const detalhes = cl.detalhes_licitacao || {};
+  const criterios = cl.criterios_proposta_julgamento || {};
+  const critica = cl.analise_critica || {};
+  const garantiaContrato = cl.seguro_garantia?.garantia_contrato?.descricao || risco.garantia_contratual || '';
+  const penalidadesList = Array.isArray(cl.penalidades_multas) && cl.penalidades_multas.length > 0
+    ? cl.penalidades_multas
+    : (risco.clausulas_punitivas_multas || []);
+
+  const legalNotesParts = [
+    ficha.consideracoes_licitante ? `Considerações do Licitante:\n${ficha.consideracoes_licitante}` : '',
+    cl.condicoes_pagamento ? `Condições de Pagamento:\n${cl.condicoes_pagamento}` : '',
+    critica.conflito_prazo_vigencia_arp && critica.conflito_prazo_vigencia_arp !== 'Não informado'
+      ? `Conflito Vigência/ARP: ${critica.conflito_prazo_vigencia_arp}` : '',
+    critica.conflito_objeto_minuta && critica.conflito_objeto_minuta !== 'Não informado'
+      ? `Conflito Objeto/Minuta: ${critica.conflito_objeto_minuta}` : '',
+    critica.permite_subcontratacao ? `Subcontratação: ${critica.permite_subcontratacao}` : '',
+    critica.permite_renovacao_contrato ? `Renovação: ${critica.permite_renovacao_contrato}` : '',
+    detalhes.amostra || risco.exigencia_amostra_poc || risco.exigencia_amostra,
+    garantiaContrato,
+    vistoria.detalhes_e_prazo
+  ].filter(Boolean);
+
   return {
     source: 'EDITAL_ANALISADO',
     sourceFichaId: ficha.id || null,
-    processNumber: ficha.id_licitacao,
-    agency: ficha.orgao_comprador,
-    projectName: `Licitação ${ficha.id_licitacao}`,
+    processNumber: ident.numero_licitacao || ficha.processo_administrativo || ficha.id_licitacao,
+    uasgId: ident.uasg && ident.uasg !== 'Não informado' ? ident.uasg : '',
+    agency: orgaoResp.orgao || ficha.orgao_comprador,
+    location: orgaoResp.cidade_uf || '',
+    projectName: `Licitação ${ident.numero_licitacao || ficha.id_licitacao}`,
     customerRelationship: 'NEW_CLIENT',
-    modality: ficha.modalidade_contratacao || 'Não identificado',
-    type: ficha.modalidade_contratacao || 'Não identificado',
-    objectSummary: ficha.resumo_executivo || `Licitação ${ficha.id_licitacao}`,
-    objectDetailed: ficha.resumo_executivo || '',
+    sourcePortal: ficha.portal_compras || ident.portal_realizacao || '',
+    modality: ident.contratacao || ficha.modalidade_contratacao || 'Não identificado',
+    type: ident.modalidade || ficha.modo_disputa || ficha.modalidade_contratacao || 'Eletrônico',
+    objectSummary: ident.objeto || ficha.resumo_executivo || `Licitação ${ficha.id_licitacao}`,
+    objectDetailed: cl.resumo_itens?.descricao_geral || ficha.resumo_executivo || '',
     estimatedValue: ficha.valor_estimado_total ?? null,
     contractType: 'Contrato',
-    contractTermMonths: Number(String(ficha.prazos_e_locais?.vigencia_contrato || '').match(/\d+/)?.[0] || 0),
-    openingDate: ficha.data_abertura || null,
-    proposalDeadline: ficha.data_limite_proposta || null,
-    challengeDeadline: ficha.data_fim_esclarecimento || null,
+    contractTermMonths: Number(String(cl.prazos_importantes?.vigencia_contrato_ata || ficha.prazos_e_locais?.vigencia_contrato || '').match(/\d+/)?.[0] || 0),
+    readjustmentClause: /sim|previst|ipca|igpm|inpc|anual|reajuste/i.test(String(critica.previsao_reajuste_repactuacao || '')),
+    guaranteePercentage: garantiaContrato,
+    openingDate: cl.sessao_publica?.data || ficha.data_abertura || null,
+    proposalDeadline: cl.prazos_importantes?.limite_envio_propostas || ficha.data_limite_proposta || null,
+    challengeDeadline: cl.prazos_importantes?.limite_impugnacao || ficha.data_fim_esclarecimento || null,
+    estimatedValidity: criterios.validade_proposta && criterios.validade_proposta !== 'Não informado' ? criterios.validade_proposta : '',
     currentPhase: 'Análise',
     winProbability: 50,
     decision: 'PENDING',
+    certificatesRequired: Array.isArray(cl.documentos_habilitacao) ? cl.documentos_habilitacao.slice(0, 15) : [],
     samplesRequired: hasSampleRequirement(ficha),
     technicalVisitMandatory: Boolean(vistoria.obrigatoria),
-    judgmentType: ficha.criterio_julgamento || 'Menor Preço',
+    judgmentType: detalhes.criterio_julgamento || ficha.criterio_julgamento || 'Menor Preço',
     riskLevel: (risco.exigencia_amostra_poc || risco.exigencia_amostra || vistoria.obrigatoria) ? 'medio' : 'baixo',
-    legalNotes: [
-      risco.exigencia_amostra_poc || risco.exigencia_amostra,
-      risco.garantia_contratual,
-      vistoria.detalhes_e_prazo
-    ].filter(Boolean).join('\n')
+    penalties: penalidadesList.join('\n'),
+    legalNotes: legalNotesParts.join('\n\n')
   };
 };
 
@@ -649,39 +699,41 @@ const getArquivosForEdital = async (cnpj, ano, seq) => {
   let pncpError = null;
 
   // 1. Tenta consultar anexos diretos no repositório de arquivos do PNCP com prioridade
-  try {
-    const pUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${cleanCnpj}/compras/${cleanAno}/${cleanSeq}/arquivos`;
-    const response = await fetch(pUrl, {
-      headers: { Accept: 'application/json', 'User-Agent': nextUA() },
-      signal: AbortSignal.timeout(10000)
-    });
-    if (response.status !== 204 && response.ok) {
-      const pData = await response.json();
-      if (!Array.isArray(pData)) throw new Error('PNCP retornou uma lista de anexos inválida.');
-      if (pData.length > 0) {
-        pData.filter(arq => arq.statusAtivo !== false).forEach(arq => {
-          const originalUrl = arq.url || arq.uri;
-          const docSeq = Number(arq.sequencialDocumento || originalUrl?.match(/\/arquivos\/(\d+)(?:[?#]|$)/)?.[1]) || null;
-          const fileUrl = originalUrl || (docSeq ? `https://pncp.gov.br/pncp-api/v1/orgaos/${cleanCnpj}/compras/${cleanAno}/${cleanSeq}/arquivos/${docSeq}` : null);
-          if (!fileUrl || !/^https?:\/\//i.test(fileUrl)) return;
-          filesList.push({
-            sequencialDocumento: docSeq,
-            titulo: arq.titulo || `Anexo_Oficial_${docSeq || filesList.length + 1}`,
-            tipoDocumentoNome: arq.tipoDocumentoNome || arq.tipoDocumentoDescricao || 'Anexo PNCP',
-            url: fileUrl,
-            uri: fileUrl,
-            tamanhoArquivo: arq.tamanhoArquivo || null,
-            dataPublicacaoPncp: arq.dataPublicacaoPncp,
-            origem: 'PNCP_OFICIAL'
+  { // Uma falha de outro edital não deve ocultar estes anexos.
+    try {
+      const pUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${cleanCnpj}/compras/${cleanAno}/${cleanSeq}/arquivos`;
+      const response = await fetch(pUrl, {
+        headers: { Accept: 'application/json', 'User-Agent': nextUA() },
+        signal: AbortSignal.timeout(15000)
+      });
+      if (response.status !== 204 && response.ok) {
+        const pData = await response.json();
+        if (!Array.isArray(pData)) throw new Error('PNCP retornou uma lista de anexos inválida.');
+        if (pData.length > 0) {
+          pData.filter(arq => arq.statusAtivo !== false).forEach(arq => {
+            const originalUrl = arq.url || arq.uri;
+            const docSeq = Number(arq.sequencialDocumento || originalUrl?.match(/\/arquivos\/(\d+)(?:[?#]|$)/)?.[1]) || null;
+            const fileUrl = originalUrl || (docSeq ? `https://pncp.gov.br/pncp-api/v1/orgaos/${cleanCnpj}/compras/${cleanAno}/${cleanSeq}/arquivos/${docSeq}` : null);
+            if (!fileUrl || !/^https?:\/\//i.test(fileUrl)) return;
+            filesList.push({
+              sequencialDocumento: docSeq,
+              titulo: arq.titulo || `Anexo_Oficial_${docSeq || filesList.length + 1}`,
+              tipoDocumentoNome: arq.tipoDocumentoNome || arq.tipoDocumentoDescricao || 'Anexo PNCP',
+              url: fileUrl,
+              uri: fileUrl,
+              tamanhoArquivo: arq.tamanhoArquivo || null,
+              dataPublicacaoPncp: arq.dataPublicacaoPncp,
+              origem: 'PNCP_OFICIAL'
+            });
           });
-        });
+        }
+      } else if (response.status !== 204 && response.status !== 404) {
+        throw new Error(`PNCP HTTP ${response.status} ao consultar anexos.`);
       }
-    } else if (response.status !== 204 && response.status !== 404) {
-      throw new Error(`PNCP HTTP ${response.status} ao consultar anexos.`);
+    } catch (err) {
+      pncpError = err;
+      console.warn(`[getArquivosForEdital] Consulta PNCP arquivos (${cleanCnpj}/${cleanAno}/${cleanSeq}):`, err.message);
     }
-  } catch (err) {
-    pncpError = err;
-    console.warn(`[getArquivosForEdital] Consulta PNCP arquivos (${cleanCnpj}/${cleanAno}/${cleanSeq}):`, err.message);
   }
 
   // Se encontrou arquivos oficiais no PNCP, armazena no cache e retorna imediatamente!
@@ -692,17 +744,19 @@ const getArquivosForEdital = async (cnpj, ano, seq) => {
 
   // 2. Se o PNCP não tem arquivos diretos anexados, consulta os metadados da contratação (linkSistemaOrigem)
   let compraInfo = null;
-  try {
-    const cUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${cleanCnpj}/compras/${cleanAno}/${cleanSeq}`;
-    const cRes = await fetch(cUrl, {
-      headers: { Accept: 'application/json', 'User-Agent': nextUA() },
-      signal: AbortSignal.timeout(5000)
-    });
-    if (cRes.ok) {
-      compraInfo = await cRes.json();
+  if (!pncpError) {
+    try {
+      const cUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${cleanCnpj}/compras/${cleanAno}/${cleanSeq}`;
+      const cRes = await fetch(cUrl, {
+        headers: { Accept: 'application/json', 'User-Agent': nextUA() },
+        signal: AbortSignal.timeout(3500)
+      });
+      if (cRes.ok) {
+        compraInfo = await cRes.json();
+      }
+    } catch (e) {
+      console.warn(`[getArquivosForEdital] Aviso ao consultar compraInfo (${cleanCnpj}/${cleanAno}/${cleanSeq}):`, e.message);
     }
-  } catch (e) {
-    console.warn(`[getArquivosForEdital] Aviso ao consultar compraInfo (${cleanCnpj}/${cleanAno}/${cleanSeq}):`, e.message);
   }
 
   // 3. Extração de arquivos reais do Portal de Compras Públicas se for o sistema de origem
@@ -759,7 +813,12 @@ const getArquivosForEdital = async (cnpj, ano, seq) => {
     return filesList;
   }
 
-  if (pncpError) throw Object.assign(new Error('Não foi possível consultar os anexos no PNCP.'), { status: 502, cause: pncpError });
+  if (pncpError) {
+    console.warn(`[getArquivosForEdital] PNCP indisponível (${cleanCnpj}/${cleanAno}/${cleanSeq}):`, pncpError.message);
+    const preserved = attachmentCache.list({ cnpj: cleanCnpj, ano: cleanAno, seq: cleanSeq });
+    if (preserved.length) return preserved.map(({ localPath, filename, ...file }) => file);
+    throw Object.assign(new Error('Não foi possível consultar os anexos no PNCP. Tente novamente ou envie o arquivo original.'), { status: 502 });
+  }
   return [];
 };
 
@@ -898,21 +957,71 @@ const ensureTables = async () => {
   }
 };
 
+let _alertasSchemaCache = null;
+async function getAlertasSchemaInfo() {
+  if (_alertasSchemaCache) return _alertasSchemaCache;
+  try {
+    const cols = await prisma.$queryRawUnsafe(
+      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'alertas_licitacao'`
+    );
+    const colMap = new Map((Array.isArray(cols) ? cols : []).map((c) => [c.column_name, c.data_type]));
+    if (colMap.size === 0) {
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS "alertas_licitacao" (
+          "id" UUID PRIMARY KEY,
+          "user_id" VARCHAR(255),
+          "tenant_company_id" VARCHAR(255),
+          "termo" VARCHAR(255) NOT NULL,
+          "uf" VARCHAR(10),
+          "modalidade" VARCHAR(100),
+          "data_abertura_inicio" TIMESTAMP,
+          "min_valor" DECIMAL(15,4) DEFAULT 0,
+          "ativo" BOOLEAN DEFAULT true,
+          "created_at" TIMESTAMP DEFAULT NOW()
+        )
+      `);
+      _alertasSchemaCache = { userCol: '"user_id"', tenantCol: '"tenant_company_id"', idCast: '::uuid' };
+      return _alertasSchemaCache;
+    }
+    const userCol = colMap.has('user_id') ? '"user_id"' : '"userId"';
+    const tenantCol = colMap.has('tenant_company_id') ? '"tenant_company_id"' : '"tenantCompanyId"';
+    const idCast = colMap.get('id') === 'uuid' ? '::uuid' : '::text';
+    const modalidadeSelect = colMap.has('modalidade') ? 'modalidade' : 'NULL::text AS modalidade';
+    const dataAberturaSelect = colMap.has('data_abertura_inicio')
+      ? 'data_abertura_inicio'
+      : 'NULL::timestamp AS data_abertura_inicio';
+    _alertasSchemaCache = { userCol, tenantCol, idCast, modalidadeSelect, dataAberturaSelect };
+    return _alertasSchemaCache;
+  } catch (e) {
+    console.warn('[alertas] fallback schema info:', e.message);
+    return {
+      userCol: '"userId"',
+      tenantCol: '"tenantCompanyId"',
+      idCast: '::uuid',
+      modalidadeSelect: 'NULL::text AS modalidade',
+      dataAberturaSelect: 'NULL::timestamp AS data_abertura_inicio',
+    };
+  }
+}
+
 // GET /alertas
 router.get('/alertas', async (req, res) => {
   try {
     const userId   = getUserId(req);
     const tenantId = getTenant(req);
+    const { userCol, tenantCol, modalidadeSelect, dataAberturaSelect } = await getAlertasSchemaInfo();
 
     const alertas = await prisma.$queryRawUnsafe(
-      `SELECT * FROM alertas_licitacao
+      `SELECT id, ${userCol} AS "userId", ${tenantCol} AS "tenantCompanyId",
+              termo, uf, ${modalidadeSelect}, ${dataAberturaSelect}, min_valor, ativo, created_at
+       FROM alertas_licitacao
        WHERE ativo = true
          AND (
-           "userId" = $2
-           OR ("tenantCompanyId" IS NOT NULL AND "tenantCompanyId" = $1)
+           ${userCol}::text = $2::text
+           OR ($1::text IS NOT NULL AND $1::text <> '' AND ${tenantCol}::text = $1::text)
          )
        ORDER BY created_at DESC`,
-      tenantId, userId
+      tenantId || null, userId ? String(userId) : ''
     );
     res.json(alertas);
   } catch (err) {
@@ -930,13 +1039,15 @@ router.post('/alertas', async (req, res) => {
 
     if (!termo?.trim()) return res.status(400).json({ error: 'Campo "termo" é obrigatório' });
 
+    const { userCol, tenantCol, idCast, modalidadeSelect, dataAberturaSelect } = await getAlertasSchemaInfo();
     const crypto = require('crypto');
     const alertaId = crypto.randomUUID();
     const [alerta] = await prisma.$queryRawUnsafe(
-      `INSERT INTO alertas_licitacao (id, "userId", "tenantCompanyId", termo, uf, min_valor)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING *`,
-      alertaId, userId, tenantId || null, termo.trim(),
+      `INSERT INTO alertas_licitacao (id, ${userCol}, ${tenantCol}, termo, uf, min_valor)
+       VALUES ($1${idCast}, $2, $3, $4, $5, $6)
+       RETURNING id, ${userCol} AS "userId", ${tenantCol} AS "tenantCompanyId",
+                 termo, uf, ${modalidadeSelect}, ${dataAberturaSelect}, min_valor, ativo, created_at`,
+      alertaId, userId ? String(userId) : null, tenantId ? String(tenantId) : null, termo.trim(),
       uf || null, parseFloat(min_valor) || 0
     );
     res.status(201).json(alerta);
@@ -951,12 +1062,13 @@ router.delete('/alertas/:id', async (req, res) => {
   try {
     const userId   = getUserId(req);
     const tenantId = getTenant(req);
+    const { userCol, tenantCol } = await getAlertasSchemaInfo();
 
     await prisma.$executeRawUnsafe(
       `UPDATE alertas_licitacao SET ativo = false
        WHERE id::text = $1::text
-         AND ("userId" = $2 OR "tenantCompanyId" = $3)`,
-      req.params.id, userId, tenantId || ''
+         AND (${userCol}::text = $2::text OR ($3::text <> '' AND ${tenantCol}::text = $3::text))`,
+      req.params.id, userId ? String(userId) : '', tenantId ? String(tenantId) : ''
     );
     res.status(204).send();
   } catch (err) {
@@ -1036,7 +1148,7 @@ router.get('/gerenciadas', async (req, res) => {
 // POST /gerenciadas
 router.post('/gerenciadas', async (req, res) => {
   try {
-    const userId   = getUserId(req);
+    const userId   = String(getUserId(req) || req.user?.id || req.user?.userId || 'system');
     const tenantId = getTenant(req);
     const lic      = req.body;
 
@@ -1044,9 +1156,31 @@ router.post('/gerenciadas', async (req, res) => {
       return res.status(400).json({ error: 'Payload inválido' });
     }
 
+    const safeDate = (raw) => {
+      if (!raw) return null;
+      const str = String(raw).trim();
+      if (!str || /definir|n\/a/i.test(str)) return null;
+      const brMatch = str.match(/^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}:\d{2}))?/);
+      const normalized = brMatch
+        ? `${brMatch[3]}-${brMatch[2]}-${brMatch[1]}${brMatch[4] ? `T${brMatch[4]}:00` : 'T00:00:00'}`
+        : str;
+      const d = new Date(normalized);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+
+    const safeAmount = (raw) => {
+      if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+      const str = String(raw ?? '').trim();
+      if (!str) return 0;
+      const cleaned = str.includes(',')
+        ? str.replace(/[^\d,-]/g, '').replace(',', '.')
+        : str.replace(/[^\d.-]/g, '');
+      const parsed = parseFloat(cleaned);
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+
     const numControle = String(
       lic.numeroControlePNCP || lic.numero_controle_pncp ||
-      // formato retornado pelo /search (id já é o numero de controle PNCP quando tem o padrão CNPJ-seq/ano)
       (lic.id && /^\d{14,}-\d+-\d+\/\d{4}$/.test(String(lic.id)) ? lic.id : '') ||
       lic.id || ''
     ).trim() || null;
@@ -1066,14 +1200,12 @@ router.post('/gerenciadas', async (req, res) => {
     const cidade   = String(lic.cidade || lic.municipio || lic.unidadeOrgao?.municipioNome || '').slice(0, 300);
     const modal    = String(lic.modalidade || lic.modalidadeNome || '').slice(0, 200);
     const objeto   = String(lic.titulo || lic.objeto_resumo || lic.objetoCompra || '').slice(0, 2000);
-    const valor    = parseFloat(lic.valor || lic.valor_estimado || lic.valorTotalEstimado || 0);
+    const valor    = safeAmount(lic.valor ?? lic.valor_estimado ?? lic.valorTotalEstimado ?? 0);
     const situacao = String(lic.situacao || lic.status || lic.situacaoCompraNome || '').slice(0, 200);
     const link     = String(lic.link || lic.linkSistemaOrigem || lic.linkProcessoEletronico || '').slice(0, 1000);
 
-    const dtAbertura = lic.data_abertura || lic.dataAbertura
-      ? new Date(lic.data_abertura || lic.dataAbertura) : null;
-    const dtEnc = lic.data_encerramento || lic.dataEncerramento || lic.dataEncerramentoProposta
-      ? new Date(lic.data_encerramento || lic.dataEncerramento || lic.dataEncerramentoProposta) : null;
+    const dtAbertura = safeDate(lic.data_abertura || lic.dataAbertura || lic.dataHoraAberturaSessaoPublica);
+    const dtEnc = safeDate(lic.data_encerramento || lic.dataEncerramento || lic.dataEncerramentoProposta);
 
     const crypto = require('crypto');
     const rowId = crypto.randomUUID();
@@ -1083,7 +1215,7 @@ router.post('/gerenciadas', async (req, res) => {
           orgao, uf, cidade, modalidade, objeto_resumo,
           data_abertura, data_encerramento, valor_estimado, situacao,
           link_sistema_origem, status_fase, payload_completo)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamp, $12::timestamp, $13, $14, $15, $16, $17::jsonb)
+       VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamp, $12::timestamp, $13, $14, $15, $16, $17::jsonb)
        RETURNING *`,
       rowId,
       userId, tenantId || null,
@@ -1192,14 +1324,15 @@ router.get('/analytics', async (req, res) => {
     );
 
     // Alertas ativos
+    const { userCol: aUserCol, tenantCol: aTenantCol } = await getAlertasSchemaInfo();
     const [alertStats] = await prisma.$queryRawUnsafe(
       `SELECT COUNT(*) AS total_alertas FROM alertas_licitacao
        WHERE ativo = true
          AND (
-           "userId" = $2 OR ("tenantCompanyId" IS NOT NULL AND "tenantCompanyId" = $1)
-           OR ($1::text IS NULL AND "userId" = $2)
+           ${aUserCol}::text = $2::text OR (${aTenantCol} IS NOT NULL AND ${aTenantCol}::text = $1::text)
+           OR ($1::text IS NULL AND ${aUserCol}::text = $2::text)
          )`,
-      tenantId, userId
+      tenantId || null, userId ? String(userId) : ''
     );
 
     res.json({
@@ -1384,8 +1517,18 @@ router.post([
       const scope = tenantId ? (master ? { OR: [{ tenantCompanyId: tenantId }, { tenantCompanyId: null }] } : { tenantCompanyId: tenantId }) : {};
       let company = await db.company.findFirst({ where: { AND: [{ OR: identifiers }, scope] } });
       if (!company) {
+        const orgaoResp = ficha.conlicitacao?.orgao_responsavel || {};
+        const cidadeUf = String(orgaoResp.cidade_uf || '').trim();
+        const ufMatch = cidadeUf.match(/^(.+?)\s*[/\-]\s*([A-Z]{2})$/);
         const data = { name: agencyName, segment: 'B2G GOVERNO', status: 'PROSPECT', tenantCompanyId: tenantId || null };
         if (ficha.orgao_cnpj) data.document = ficha.orgao_cnpj;
+        if (prismaModelHasField('Company', 'email') && orgaoResp.email && orgaoResp.email !== 'Não informado') data.email = String(orgaoResp.email).split(/[\n,;]/)[0].trim();
+        if (prismaModelHasField('Company', 'phone') && orgaoResp.telefone && orgaoResp.telefone !== 'Não informado') data.phone = String(orgaoResp.telefone).split(/[\n,;]/)[0].trim();
+        if (prismaModelHasField('Company', 'address') && orgaoResp.endereco && orgaoResp.endereco !== 'Não informado') data.address = String(orgaoResp.endereco).trim();
+        if (ufMatch) {
+          if (prismaModelHasField('Company', 'city')) data.city = ufMatch[1].trim();
+          if (prismaModelHasField('Company', 'state')) data.state = ufMatch[2].trim();
+        }
         if (prismaModelHasField('Company', 'clientType')) data.clientType = 'B2G';
         company = await db.company.create({ data });
       }
@@ -1393,7 +1536,12 @@ router.post([
       const data = { number: await generateOpportunityNumber('B2G', db), title,
         description: JSON.stringify(buildFichaB2GDescription(ficha)), value: Number(ficha.valor_estimado_total || 0),
         probability: 50, stage: 'DIAGNOSIS', source: 'MANUAL', expectedCloseDate: null,
-        notes: `Convertida a partir de Editais Analisados.\nProcesso: ${ficha.id_licitacao}\nItens mapeados: ${ficha.matriz_itens?.length || 0}`,
+        notes: [
+          'Convertida a partir de Editais Analisados (padrão ConLicitação).',
+          `Processo: ${ficha.conlicitacao?.identificacao?.numero_licitacao || ficha.id_licitacao}`,
+          `Itens mapeados: ${ficha.matriz_itens?.length || 0}`,
+          ficha.consideracoes_licitante ? `\nConsiderações do Licitante:\n${ficha.consideracoes_licitante}` : ''
+        ].filter(Boolean).join('\n'),
         companyId: company.id, ownerId: userId, tenantCompanyId: tenantId || null };
       if (prismaModelHasField('Opportunity', 'projectName')) data.projectName = title;
       if (prismaModelHasField('Opportunity', 'projectClientType')) data.projectClientType = 'NEW_CLIENT';
@@ -1420,15 +1568,419 @@ router.post([
  * Processa arquivo PDF/DOCX e retorna ficha técnica
  * (wrapper de compatibilidade com licitacoes_codigo_fonte)
  */
+const analysisContext = (body) => ({
+      id_licitacao: body?.id_licitacao,
+      orgao: body?.orgao || body?.orgao_comprador,
+      cnpj: body?.cnpj || body?.orgao_cnpj,
+      modalidade: body?.modalidade || body?.modalidade_contratacao,
+      portal: body?.portal || body?.portal_compras,
+      link: body?.link || body?.linkSistemaOrigem,
+      data_abertura: body?.data_abertura || body?.dataAbertura,
+      data_limite_proposta: body?.data_limite_proposta || body?.dataLimiteProposta,
+      valor_estimado_total: body?.valor_estimado_total || body?.valorTotal
+});
+const editalAnalysisJobs = createAnalysisJobs();
+const analysisOwner = req => JSON.stringify([getTenant(req) || '', getUserId(req)]);
+router.post(['/analise-tr/processar-arquivo-async', '/processar-arquivo-async'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), (req, res) => {
+  const files = req.body?.files;
+  if (!Array.isArray(files) || files.length < 1 || files.length > 10) return res.status(422).json({ error: 'Envie entre 1 e 10 documentos reais.' });
+  const context = analysisContext(req.body);
+  const scope = getTenant(req) || getUserId(req);
+  try {
+    const jobId = editalAnalysisJobs.start(analysisOwner(req), async () => {
+      await ensureGeminiKeyLoaded();
+      const ficha = await analyzeFiles(files, context, scope);
+      return { success: true, fonte: 'Extração do texto dos documentos originais', ficha };
+    });
+    return res.status(202).json({ success: true, jobId, status: 'running' });
+  } catch (error) {
+    return res.status(429).json({ error: error.message });
+  }
+});
+router.get(['/analise-tr/processar-arquivo/status/:jobId', '/processar-arquivo/status/:jobId'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), (req, res) => {
+  const job = editalAnalysisJobs.read(req.params.jobId, analysisOwner(req));
+  res.setHeader('Cache-Control', 'no-store');
+  if (!job) return res.status(404).json({ error: 'Análise não encontrada ou expirada. Reenvie os documentos.' });
+  return res.json(job);
+});
+
 router.post(['/analise-tr/processar-arquivo', '/processar-arquivo'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
   try {
     req.setTimeout?.(180000);
     res.setTimeout?.(180000);
-    const ficha = await analyzeFiles(req.body?.files, { id_licitacao: req.body?.id_licitacao }, getTenant(req) || getUserId(req));
+    const context = analysisContext(req.body);
+    const ficha = await analyzeFiles(req.body?.files, context, getTenant(req) || getUserId(req));
     return res.json({ success: true, fonte: 'Extração do texto dos documentos originais', ficha });
   } catch (error) {
     console.error('[analise-tr] Falha na extração:', error.message);
     return res.status(422).json({ error: error.message || 'Não foi possível extrair os documentos. Nenhuma ficha foi gerada.' });
+  }
+});
+
+/**
+ * POST /api/analise-tr/pergunte-edital
+ * Responde dúvidas específicas sobre o edital usando Gemini + texto arquivado/ficha
+ */
+router.post(['/analise-tr/pergunte-edital', '/pergunte-edital'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    const question = String(req.body?.question || '').trim();
+    if (!question) return res.status(400).json({ error: 'Informe a pergunta.' });
+
+    const apiKey = await ensureGeminiKeyLoaded();
+    if (!apiKey) return res.status(503).json({ error: 'Chave Gemini não configurada no servidor.' });
+
+    let ficha = req.body?.ficha || null;
+    if (!ficha && req.body?.fichaId) {
+      const userId = getUserId(req);
+      const tenantId = getTenant(req);
+      const rows = await prisma.$queryRawUnsafe(
+        `SELECT * FROM editais_analisados WHERE (id::text = $1::text OR "numeroControlePNCP" = $1) AND ("userId"::text = $2::text OR "tenantCompanyId" = $3) LIMIT 1`,
+        String(req.body.fichaId), userId, tenantId || ''
+      );
+      if (rows[0]) ficha = formatFichaResponse(rows[0]);
+    }
+
+    let docText = '';
+    const archived = Array.isArray(ficha?.documentos_arquivados) ? ficha.documentos_arquivados : [];
+    const { extractDocument } = require('../lib/document-analysis.cjs');
+    const fs = require('fs').promises;
+    for (const item of archived.slice(0, 3)) {
+      if (!item?.path) continue;
+      try {
+        const buf = await fs.readFile(item.path);
+        const ext = (item.name || item.path || '').toLowerCase().endsWith('.docx') ? '.docx' : '.pdf';
+        const extracted = await extractDocument({ name: item.name || `doc${ext}`, contentBase64: buf.toString('base64') });
+        if (extracted?.text) docText += `\n\n--- ${item.name || 'DOCUMENTO'} ---\n${extracted.text}`;
+      } catch {}
+    }
+
+    const contextText = docText.trim()
+      ? docText.slice(0, 350000)
+      : JSON.stringify(ficha || {}, null, 2).slice(0, 80000);
+
+    const model = process.env.GEMINI_MODEL || process.env.GOOGLE_MODEL || 'gemini-3.6-flash';
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const prompt = `Você é um consultor especialista em licitações públicas brasileiras (Lei 14.133/2021). Responda de forma objetiva, precisa e citando itens/cláusulas quando disponíveis com base exclusivamente no conteúdo abaixo.\n\nCONTEÚDO DO EDITAL/FICHA:\n${contextText}\n\nPERGUNTA DO LICITANTE:\n${question}`;
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.2 }
+      })
+    });
+    if (!response.ok) {
+      const errText = await response.text();
+      return res.status(502).json({ error: `Falha na consulta IA (${response.status})`, detail: errText.slice(0, 200) });
+    }
+    const data = await response.json();
+    const answer = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'Não foi possível gerar resposta.';
+    return res.json({ success: true, answer });
+  } catch (err) {
+    console.error('[pergunte-edital] erro:', err);
+    return res.status(500).json({ error: 'Erro ao consultar o edital com IA', detail: err.message });
+  }
+});
+
+/**
+ * POST /api/analise-tr/analisar-equipamentos
+ * Análise técnica completa do TR + Datasheets + Busca de modelos 100% aderentes na internet
+ */
+const trAnalysisJobs = createAnalysisJobs();
+router.post(['/analise-tr/analisar-equipamentos-async', '/analisar-equipamentos-async'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), (req, res) => {
+  if (!Array.isArray(req.body?.trFiles) || !req.body.trFiles.length || req.body.trFiles.length > 5 || (req.body.datasheetFiles?.length || 0) > 5) {
+    return res.status(422).json({ error: 'Envie entre 1 e 5 arquivos de TR e no máximo 5 datasheets.' });
+  }
+  const payload = { trFiles: req.body.trFiles, datasheetFiles: req.body.datasheetFiles, searchWeb: req.body.searchWeb !== false, customNotes: req.body.customNotes || '' };
+  try {
+    const jobId = trAnalysisJobs.start(analysisOwner(req), async progress => {
+      await ensureGeminiKeyLoaded();
+      return { success: true, analise: await analyzeTechnicalTRWithEquipment(payload, progress) };
+    });
+    return res.status(202).json({ success: true, jobId, status: 'running' });
+  } catch (error) {
+    return res.status(429).json({ error: error.message });
+  }
+});
+router.get(['/analise-tr/analisar-equipamentos/status/:jobId', '/analisar-equipamentos/status/:jobId'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), (req, res) => {
+  const job = trAnalysisJobs.read(req.params.jobId, analysisOwner(req));
+  res.setHeader('Cache-Control', 'no-store');
+  if (!job) return res.status(404).json({ error: 'Tarefa de análise não encontrada ou expirada.' });
+  return res.json(job);
+});
+
+router.post(['/analise-tr/analisar-equipamentos', '/analisar-equipamentos'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    req.setTimeout?.(180000);
+    res.setTimeout?.(180000);
+    await ensureGeminiKeyLoaded();
+    const result = await analyzeTechnicalTRWithEquipment({
+      trFiles: req.body?.trFiles,
+      datasheetFiles: req.body?.datasheetFiles,
+      searchWeb: req.body?.searchWeb !== false,
+      customNotes: req.body?.customNotes || ''
+    });
+    return res.json({ success: true, analise: result });
+  } catch (error) {
+    console.error('[analise-tr/analisar-equipamentos] erro:', error.message);
+    return res.status(422).json({ error: error.message || 'Falha ao analisar o Termo de Referência.' });
+  }
+});
+
+router.get(['/analise-tr/ia-status', '/ia-status'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (_req, res) => {
+  const envKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GOOGLE_GENAI_API_KEY;
+  const activeKey = await ensureGeminiKeyLoaded();
+  return res.json({
+    configured: Boolean(activeKey),
+    source: envKey ? 'env' : activeKey ? 'db' : 'none'
+  });
+});
+
+router.post(['/analise-tr/configurar-ia', '/configurar-ia'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    const key = String(req.body?.geminiApiKey || '').trim();
+    if (!key || key.length < 15) {
+      return res.status(400).json({ error: 'Informe uma chave Gemini API válida.' });
+    }
+    await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS app_ai_settings (id TEXT PRIMARY KEY, gemini_api_key TEXT, updated_at TIMESTAMP DEFAULT NOW())`);
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO app_ai_settings (id, gemini_api_key, updated_at) VALUES ('default', $1, NOW())
+       ON CONFLICT (id) DO UPDATE SET gemini_api_key = EXCLUDED.gemini_api_key, updated_at = NOW()`,
+      key
+    );
+    setRuntimeGeminiKey(key);
+    return res.json({ success: true, message: 'Chave Gemini API salva e ativada com sucesso!' });
+  } catch (err) {
+    console.error('[analise-tr/configurar-ia] erro:', err);
+    return res.status(500).json({ error: 'Erro ao salvar chave Gemini API', detail: err.message });
+  }
+});
+
+let analisesTrTableReady = false;
+async function ensureAnalisesTrTable() {
+  if (analisesTrTableReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS analises_tr_salvas (
+      id TEXT PRIMARY KEY,
+      "userId" TEXT,
+      "tenantCompanyId" TEXT,
+      titulo_objeto TEXT NOT NULL,
+      orgao TEXT,
+      categoria_tecnologica TEXT,
+      percentual_atendimento INTEGER DEFAULT 0,
+      veredicto TEXT,
+      modo_busca_internet BOOLEAN DEFAULT TRUE,
+      arquivos_tr JSONB DEFAULT '[]'::jsonb,
+      arquivos_datasheet JSONB DEFAULT '[]'::jsonb,
+      observacoes TEXT,
+      analise_json JSONB NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW(),
+      updated_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  analisesTrTableReady = true;
+}
+
+function formatAnaliseTrRow(row) {
+  if (!row) return null;
+  const parseJson = (val, fallback) => {
+    if (val === null || val === undefined) return fallback;
+    if (typeof val === 'string') {
+      try { return JSON.parse(val); } catch { return fallback; }
+    }
+    return val;
+  };
+  return {
+    id: row.id,
+    userId: row.userId || null,
+    tenantCompanyId: row.tenantCompanyId || null,
+    titulo_objeto: row.titulo_objeto,
+    orgao: row.orgao || '',
+    categoria_tecnologica: row.categoria_tecnologica || '',
+    percentual_atendimento: Number(row.percentual_atendimento ?? 0),
+    veredicto: row.veredicto || '',
+    modo_busca_internet: Boolean(row.modo_busca_internet),
+    arquivos_tr: parseJson(row.arquivos_tr, []),
+    arquivos_datasheet: parseJson(row.arquivos_datasheet, []),
+    observacoes: row.observacoes || '',
+    analise_json: parseJson(row.analise_json, {}),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+/**
+ * POST /api/analise-tr/salvar-analise
+ * Salva ou atualiza uma análise técnica de TR (Análise de TR × Equipamentos)
+ */
+router.post(['/analise-tr/salvar-analise', '/salvar-analise'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    await ensureAnalisesTrTable();
+    const userId = getUserId(req);
+    const tenantId = getTenant(req);
+    const body = req.body || {};
+    const analise = body.analise;
+
+    if (!analise || typeof analise !== 'object' || (!analise.resumo_tr && !analise.matriz_comparativa)) {
+      return res.status(400).json({ error: 'Payload inválido: envie o objeto "analise" completo.' });
+    }
+
+    const tituloObjeto = String(analise.resumo_tr?.titulo_objeto || 'Análise Técnica de Termo de Referência').slice(0, 500);
+    const orgao = String(analise.resumo_tr?.orgao || '').slice(0, 300);
+    const categoria = String(analise.resumo_tr?.categoria_tecnologica || 'TI / Infraestrutura').slice(0, 200);
+    const percentual = Math.max(0, Math.min(100, Math.round(Number(analise.aderencia_geral?.percentual_atendimento ?? 0))));
+    const veredicto = String(analise.aderencia_geral?.veredicto || '').slice(0, 200);
+    const modoBusca = Boolean(body.searchWeb ?? analise.modo_busca_internet ?? true);
+    const arquivosTr = Array.isArray(body.trFileNames) ? body.trFileNames.map(String) : [];
+    const arquivosDs = Array.isArray(body.datasheetFileNames) ? body.datasheetFileNames.map(String) : [];
+    const observacoes = String(body.customNotes || '').slice(0, 2000);
+    const requestedId = body.id ? String(body.id).trim() : null;
+
+    let savedId = requestedId;
+    if (requestedId) {
+      const existing = await prisma.$queryRawUnsafe(
+        `SELECT id FROM analises_tr_salvas WHERE id = $1 AND ("userId"::text = $2::text OR "tenantCompanyId" = $3) LIMIT 1`,
+        requestedId, userId || '', tenantId || ''
+      );
+      if (Array.isArray(existing) && existing.length > 0) {
+        await prisma.$executeRawUnsafe(
+          `UPDATE analises_tr_salvas
+           SET titulo_objeto = $1,
+               orgao = $2,
+               categoria_tecnologica = $3,
+               percentual_atendimento = $4,
+               veredicto = $5,
+               modo_busca_internet = $6,
+               arquivos_tr = $7::jsonb,
+               arquivos_datasheet = $8::jsonb,
+               observacoes = $9,
+               analise_json = $10::jsonb,
+               updated_at = NOW()
+           WHERE id = $11`,
+          tituloObjeto,
+          orgao,
+          categoria,
+          percentual,
+          veredicto,
+          modoBusca,
+          JSON.stringify(arquivosTr),
+          JSON.stringify(arquivosDs),
+          observacoes,
+          JSON.stringify(analise),
+          requestedId
+        );
+      } else {
+        savedId = null;
+      }
+    }
+
+    if (!savedId) {
+      savedId = crypto.randomUUID();
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO analises_tr_salvas (
+          id, "userId", "tenantCompanyId", titulo_objeto, orgao, categoria_tecnologica,
+          percentual_atendimento, veredicto, modo_busca_internet, arquivos_tr, arquivos_datasheet,
+          observacoes, analise_json, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13::jsonb, NOW(), NOW())`,
+        savedId,
+        userId ? String(userId) : null,
+        tenantId ? String(tenantId) : null,
+        tituloObjeto,
+        orgao,
+        categoria,
+        percentual,
+        veredicto,
+        modoBusca,
+        JSON.stringify(arquivosTr),
+        JSON.stringify(arquivosDs),
+        observacoes,
+        JSON.stringify(analise)
+      );
+    }
+
+    const rows = await prisma.$queryRawUnsafe(`SELECT * FROM analises_tr_salvas WHERE id = $1 LIMIT 1`, savedId);
+    return res.json({ success: true, item: formatAnaliseTrRow(rows?.[0]) });
+  } catch (err) {
+    console.error('[analise-tr/salvar-analise] erro:', err);
+    return res.status(500).json({ error: 'Erro ao salvar análise de TR', details: err.message });
+  }
+});
+
+/**
+ * GET /api/analise-tr/analises-salvas
+ * Lista todas as análises de TR salvas do usuário/tenant
+ */
+router.get(['/analise-tr/analises-salvas', '/analises-salvas'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    await ensureAnalisesTrTable();
+    const userId = getUserId(req);
+    const tenantId = getTenant(req);
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT * FROM analises_tr_salvas
+       WHERE ("userId"::text = $1::text OR ($2 <> '' AND "tenantCompanyId" = $2))
+       ORDER BY updated_at DESC, created_at DESC`,
+      userId ? String(userId) : '',
+      tenantId ? String(tenantId) : ''
+    );
+    const items = (Array.isArray(rows) ? rows : []).map(formatAnaliseTrRow).filter(Boolean);
+    return res.json({ success: true, items });
+  } catch (err) {
+    console.error('[analise-tr/analises-salvas] erro:', err);
+    return res.status(500).json({ error: 'Erro ao listar TRs analisados', details: err.message });
+  }
+});
+
+/**
+ * GET /api/analise-tr/analises-salvas/:id
+ */
+router.get(['/analise-tr/analises-salvas/:id', '/analises-salvas/:id'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    await ensureAnalisesTrTable();
+    const userId = getUserId(req);
+    const tenantId = getTenant(req);
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT * FROM analises_tr_salvas
+       WHERE id = $1 AND ("userId"::text = $2::text OR ($3 <> '' AND "tenantCompanyId" = $3))
+       LIMIT 1`,
+      req.params.id,
+      userId ? String(userId) : '',
+      tenantId ? String(tenantId) : ''
+    );
+    if (!rows?.length) {
+      return res.status(404).json({ error: 'Análise de TR não encontrada.' });
+    }
+    return res.json({ success: true, item: formatAnaliseTrRow(rows[0]) });
+  } catch (err) {
+    console.error('[analise-tr/analises-salvas/:id] erro:', err);
+    return res.status(500).json({ error: 'Erro ao buscar análise de TR', details: err.message });
+  }
+});
+
+/**
+ * DELETE /api/analise-tr/analises-salvas/:id
+ */
+router.delete(['/analise-tr/analises-salvas/:id', '/analises-salvas/:id'], ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    await ensureAnalisesTrTable();
+    const userId = getUserId(req);
+    const tenantId = getTenant(req);
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT id FROM analises_tr_salvas
+       WHERE id = $1 AND ("userId"::text = $2::text OR ($3 <> '' AND "tenantCompanyId" = $3))
+       LIMIT 1`,
+      req.params.id,
+      userId ? String(userId) : '',
+      tenantId ? String(tenantId) : ''
+    );
+    if (!rows?.length) {
+      return res.status(404).json({ error: 'Análise de TR não encontrada.' });
+    }
+    await prisma.$executeRawUnsafe(`DELETE FROM analises_tr_salvas WHERE id = $1`, req.params.id);
+    return res.json({ success: true, message: 'TR analisado excluído com sucesso.' });
+  } catch (err) {
+    console.error('[analise-tr/analises-salvas/:id DELETE] erro:', err);
+    return res.status(500).json({ error: 'Erro ao excluir análise de TR', details: err.message });
   }
 });
 
@@ -1691,6 +2243,14 @@ const ATTACHMENTS_DIR = process.env.EDITAIS_ATTACHMENTS_DIR || path.resolve(__di
 if (!fs.existsSync(ATTACHMENTS_DIR)) {
   fs.mkdirSync(ATTACHMENTS_DIR, { recursive: true });
 }
+const attachmentCache = createFileCache(ATTACHMENTS_DIR);
+router.get('/documentos/cache/:cnpj/:ano/:seq/:filename', (req, res) => {
+  const file = attachmentCache.list(req.params).find(item => item.filename === req.params.filename);
+  if (!file) return res.status(404).json({ error: 'Documento preservado não encontrado.' });
+  res.setHeader('Content-Type', file.contentType);
+  setAttachmentFilename(res, file.titulo);
+  return fs.createReadStream(file.localPath).pipe(res);
+});
 
 /**
  * downloadAndPersistFile — Baixa um arquivo remoto e persiste em disco.
@@ -1779,6 +2339,14 @@ router.get('/arquivos/:cnpj/:ano/:seq/download/:docSeq', async (req, res) => {
   }
 
   try {
+    const cachedFile = attachmentCache.list({ cnpj: cleanCnpj, ano: cleanAno, seq: cleanSeq })
+      .find(file => Number(file.sequencialDocumento) === cleanDocSeq);
+    if (cachedFile) {
+      res.setHeader('Content-Type', cachedFile.contentType);
+      setAttachmentFilename(res, cachedFile.titulo);
+      res.setHeader('X-Served-From', 'disk-cache');
+      return fs.createReadStream(cachedFile.localPath).pipe(res);
+    }
     // 1. Obtém a lista de arquivos reais do PNCP
     const arquivos = await getArquivosForEdital(cleanCnpj, cleanAno, cleanSeq);
     const arq = arquivos.find(a => Number(a.sequencialDocumento) === cleanDocSeq);
@@ -1808,6 +2376,7 @@ router.get('/arquivos/:cnpj/:ano/:seq/download/:docSeq', async (req, res) => {
     // 3. Baixa, persiste e serve
     console.log(`[download-persist] Baixando ${fileUrl} → ${localPath}`);
     const { size, contentType } = await downloadAndPersistFile(fileUrl, localPath);
+    attachmentCache.metadata(localPath, arq);
     console.log(`[download-persist] Salvo: ${localPath} (${size} bytes, ${contentType})`);
 
     res.setHeader('Content-Type', contentType);
@@ -1819,12 +2388,6 @@ router.get('/arquivos/:cnpj/:ano/:seq/download/:docSeq', async (req, res) => {
 
   } catch (err) {
     console.error('[download-persist] Erro:', err.message);
-    // Fallback seguro: redireciona para a URL original
-    try {
-      const arquivos = await getArquivosForEdital(cleanCnpj, cleanAno, cleanSeq);
-      const arq = arquivos.find(a => Number(a.sequencialDocumento) === cleanDocSeq);
-      if (arq?.url) return res.redirect(302, arq.url);
-    } catch (_) {}
     return res.status(502).json({ error: 'Erro ao baixar o arquivo.', detail: err.message });
   }
 });
@@ -1863,6 +2426,272 @@ router.get('/editais/:id/download', async (req, res) => {
 
   // Delega para o endpoint de download com persistência
   return res.redirect(307, `/api/b2g-licitacoes/arquivos/${cnpj}/${cleanAno}/${cleanSeq}/download/${cleanDocSeq}`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// DOCUMENTAÇÃO B2G — Habilitação e Controle de Validade para Editais
+// ═══════════════════════════════════════════════════════════════════════════════
+
+let documentosB2gTableReady = false;
+async function ensureDocumentosB2gTable() {
+  if (documentosB2gTableReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS documentos_habilitacao_b2g (
+      id TEXT PRIMARY KEY,
+      "userId" TEXT,
+      "tenantCompanyId" TEXT,
+      nome TEXT NOT NULL,
+      categoria TEXT NOT NULL,
+      numero_documento TEXT,
+      orgao_emissor TEXT,
+      data_emissao TEXT,
+      data_validade TEXT,
+      sem_validade BOOLEAN DEFAULT FALSE,
+      arquivo_nome TEXT,
+      arquivo_mime TEXT,
+      arquivo_tamanho INTEGER DEFAULT 0,
+      arquivo_base64 TEXT,
+      observacoes TEXT,
+      created_at TIMESTAMP DEFAULT NOW(),
+      updated_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  documentosB2gTableReady = true;
+}
+
+const formatDocumentoB2g = (row) => {
+  if (!row) return null;
+  return {
+    id: row.id,
+    userId: row.userId || null,
+    tenantCompanyId: row.tenantCompanyId || null,
+    nome: row.nome,
+    categoria: row.categoria,
+    numero_documento: row.numero_documento || '',
+    orgao_emissor: row.orgao_emissor || '',
+    data_emissao: row.data_emissao || '',
+    data_validade: row.data_validade || '',
+    sem_validade: Boolean(row.sem_validade),
+    arquivo_nome: row.arquivo_nome || '',
+    arquivo_mime: row.arquivo_mime || '',
+    arquivo_tamanho: Number(row.arquivo_tamanho || 0),
+    has_file: Boolean(row.has_file ?? row.arquivo_base64),
+    observacoes: row.observacoes || '',
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+};
+
+router.get('/documentacao', ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    await ensureDocumentosB2gTable();
+    const userId = getUserId(req);
+    const tenantId = getTenant(req);
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT id, "userId", "tenantCompanyId", nome, categoria, numero_documento, orgao_emissor,
+              data_emissao, data_validade, sem_validade, arquivo_nome, arquivo_mime, arquivo_tamanho,
+              (arquivo_base64 IS NOT NULL AND arquivo_base64 <> '') AS has_file,
+              observacoes, created_at, updated_at
+       FROM documentos_habilitacao_b2g
+       WHERE ("userId"::text = $1::text OR ($2 <> '' AND "tenantCompanyId" = $2))
+       ORDER BY sem_validade ASC, NULLIF(data_validade, '') ASC NULLS LAST, created_at DESC`,
+      userId ? String(userId) : '',
+      tenantId ? String(tenantId) : ''
+    );
+    return res.json({
+      success: true,
+      items: (Array.isArray(rows) ? rows : []).map(formatDocumentoB2g).filter(Boolean),
+    });
+  } catch (err) {
+    console.error('[b2g/documentacao GET] erro:', err);
+    return res.status(500).json({ error: 'Erro ao listar documentação', detail: err.message });
+  }
+});
+
+router.get('/documentacao/:id/arquivo', ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    await ensureDocumentosB2gTable();
+    const userId = getUserId(req);
+    const tenantId = getTenant(req);
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT arquivo_nome, arquivo_mime, arquivo_base64
+       FROM documentos_habilitacao_b2g
+       WHERE id = $1 AND ("userId"::text = $2::text OR ($3 <> '' AND "tenantCompanyId" = $3))
+       LIMIT 1`,
+      req.params.id,
+      userId ? String(userId) : '',
+      tenantId ? String(tenantId) : ''
+    );
+    const doc = rows?.[0];
+    if (!doc || !doc.arquivo_base64) {
+      return res.status(404).json({ error: 'Arquivo não encontrado para este documento.' });
+    }
+    return res.json({
+      success: true,
+      arquivo_nome: doc.arquivo_nome || 'documento.pdf',
+      arquivo_mime: doc.arquivo_mime || 'application/pdf',
+      arquivo_base64: doc.arquivo_base64,
+    });
+  } catch (err) {
+    console.error('[b2g/documentacao arquivo GET] erro:', err);
+    return res.status(500).json({ error: 'Erro ao carregar arquivo', detail: err.message });
+  }
+});
+
+router.post('/documentacao', ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    await ensureDocumentosB2gTable();
+    const userId = getUserId(req);
+    const tenantId = getTenant(req);
+    const body = req.body || {};
+    const nome = String(body.nome || '').trim();
+    const categoria = String(body.categoria || 'Regularidade Fiscal e Trabalhista').trim();
+
+    if (!nome) {
+      return res.status(400).json({ error: 'Informe o nome do documento.' });
+    }
+    const semValidade = Boolean(body.sem_validade);
+    const dataValidade = semValidade ? '' : String(body.data_validade || '').trim();
+    if (!semValidade && !dataValidade) {
+      return res.status(400).json({ error: 'Informe a data de validade do documento ou marque "Sem vencimento".' });
+    }
+
+    const id = crypto.randomUUID();
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO documentos_habilitacao_b2g (
+        id, "userId", "tenantCompanyId", nome, categoria, numero_documento, orgao_emissor,
+        data_emissao, data_validade, sem_validade, arquivo_nome, arquivo_mime, arquivo_tamanho,
+        arquivo_base64, observacoes, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())`,
+      id,
+      userId ? String(userId) : null,
+      tenantId ? String(tenantId) : null,
+      nome.slice(0, 300),
+      categoria.slice(0, 120),
+      String(body.numero_documento || '').slice(0, 150),
+      String(body.orgao_emissor || '').slice(0, 200),
+      String(body.data_emissao || '').slice(0, 20),
+      dataValidade.slice(0, 20),
+      semValidade,
+      String(body.arquivo_nome || '').slice(0, 300),
+      String(body.arquivo_mime || '').slice(0, 120),
+      Number(body.arquivo_tamanho || 0),
+      body.arquivo_base64 ? String(body.arquivo_base64) : null,
+      String(body.observacoes || '').slice(0, 2000)
+    );
+
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT id, "userId", "tenantCompanyId", nome, categoria, numero_documento, orgao_emissor,
+              data_emissao, data_validade, sem_validade, arquivo_nome, arquivo_mime, arquivo_tamanho,
+              (arquivo_base64 IS NOT NULL AND arquivo_base64 <> '') AS has_file,
+              observacoes, created_at, updated_at
+       FROM documentos_habilitacao_b2g WHERE id = $1 LIMIT 1`,
+      id
+    );
+    return res.status(201).json({ success: true, item: formatDocumentoB2g(rows?.[0]) });
+  } catch (err) {
+    console.error('[b2g/documentacao POST] erro:', err);
+    return res.status(500).json({ error: 'Erro ao salvar documento', detail: err.message });
+  }
+});
+
+router.put('/documentacao/:id', ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    await ensureDocumentosB2gTable();
+    const userId = getUserId(req);
+    const tenantId = getTenant(req);
+    const existing = await prisma.$queryRawUnsafe(
+      `SELECT id FROM documentos_habilitacao_b2g
+       WHERE id = $1 AND ("userId"::text = $2::text OR ($3 <> '' AND "tenantCompanyId" = $3))
+       LIMIT 1`,
+      req.params.id,
+      userId ? String(userId) : '',
+      tenantId ? String(tenantId) : ''
+    );
+    if (!existing?.length) {
+      return res.status(404).json({ error: 'Documento não encontrado.' });
+    }
+
+    const body = req.body || {};
+    const nome = String(body.nome || '').trim();
+    if (!nome) return res.status(400).json({ error: 'Informe o nome do documento.' });
+
+    const semValidade = Boolean(body.sem_validade);
+    const dataValidade = semValidade ? '' : String(body.data_validade || '').trim();
+    if (!semValidade && !dataValidade) {
+      return res.status(400).json({ error: 'Informe a data de validade do documento ou marque "Sem vencimento".' });
+    }
+
+    const hasNewFile = Boolean(body.arquivo_base64);
+    await prisma.$executeRawUnsafe(
+      `UPDATE documentos_habilitacao_b2g
+       SET nome = $1,
+           categoria = $2,
+           numero_documento = $3,
+           orgao_emissor = $4,
+           data_emissao = $5,
+           data_validade = $6,
+           sem_validade = $7,
+           observacoes = $8,
+           arquivo_nome = CASE WHEN $9 THEN $10 ELSE arquivo_nome END,
+           arquivo_mime = CASE WHEN $9 THEN $11 ELSE arquivo_mime END,
+           arquivo_tamanho = CASE WHEN $9 THEN $12 ELSE arquivo_tamanho END,
+           arquivo_base64 = CASE WHEN $9 THEN $13 ELSE arquivo_base64 END,
+           updated_at = NOW()
+       WHERE id = $14`,
+      nome.slice(0, 300),
+      String(body.categoria || 'Regularidade Fiscal e Trabalhista').slice(0, 120),
+      String(body.numero_documento || '').slice(0, 150),
+      String(body.orgao_emissor || '').slice(0, 200),
+      String(body.data_emissao || '').slice(0, 20),
+      dataValidade.slice(0, 20),
+      semValidade,
+      String(body.observacoes || '').slice(0, 2000),
+      hasNewFile,
+      String(body.arquivo_nome || '').slice(0, 300),
+      String(body.arquivo_mime || '').slice(0, 120),
+      Number(body.arquivo_tamanho || 0),
+      hasNewFile ? String(body.arquivo_base64) : null,
+      req.params.id
+    );
+
+    const rows = await prisma.$queryRawUnsafe(
+      `SELECT id, "userId", "tenantCompanyId", nome, categoria, numero_documento, orgao_emissor,
+              data_emissao, data_validade, sem_validade, arquivo_nome, arquivo_mime, arquivo_tamanho,
+              (arquivo_base64 IS NOT NULL AND arquivo_base64 <> '') AS has_file,
+              observacoes, created_at, updated_at
+       FROM documentos_habilitacao_b2g WHERE id = $1 LIMIT 1`,
+      req.params.id
+    );
+    return res.json({ success: true, item: formatDocumentoB2g(rows?.[0]) });
+  } catch (err) {
+    console.error('[b2g/documentacao PUT] erro:', err);
+    return res.status(500).json({ error: 'Erro ao atualizar documento', detail: err.message });
+  }
+});
+
+router.delete('/documentacao/:id', ...requireAuthenticatedRole(USER_ALLOWED_ROLES), async (req, res) => {
+  try {
+    await ensureDocumentosB2gTable();
+    const userId = getUserId(req);
+    const tenantId = getTenant(req);
+    const existing = await prisma.$queryRawUnsafe(
+      `SELECT id FROM documentos_habilitacao_b2g
+       WHERE id = $1 AND ("userId"::text = $2::text OR ($3 <> '' AND "tenantCompanyId" = $3))
+       LIMIT 1`,
+      req.params.id,
+      userId ? String(userId) : '',
+      tenantId ? String(tenantId) : ''
+    );
+    if (!existing?.length) {
+      return res.status(404).json({ error: 'Documento não encontrado.' });
+    }
+    await prisma.$executeRawUnsafe(`DELETE FROM documentos_habilitacao_b2g WHERE id = $1`, req.params.id);
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('[b2g/documentacao DELETE] erro:', err);
+    return res.status(500).json({ error: 'Erro ao excluir documento', detail: err.message });
+  }
 });
 
 module.exports = router;

@@ -63,7 +63,7 @@ interface ProposalDisplayData {
 
 const DEFAULT_COVER_BG =
   'https://st4.depositphotos.com/1025323/27146/i/450/depositphotos_271460380-stock-photo-perspectives-of-virtual-world.jpg';
-const DOUBLE_OFFICIAL_COVER_BG = '/proposal-templates/double/cover.webp';
+const DOUBLE_OFFICIAL_COVER_BG = '/proposal-templates/double/cover-official.png';
 
 export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
   initialProposalId,
@@ -73,7 +73,7 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
   const { proposals, loading } = useProposalsApi();
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(initialProposalId || null);
   const [activeTab, setActiveTab] = useState<'document' | 'presentation'>('document');
-  const [coverBgType, setCoverBgType] = useState<'simulator' | 'double_official'>('simulator');
+  const [coverBgType, setCoverBgType] = useState<'simulator' | 'double_official'>('double_official');
   const [zoomScale, setZoomScale] = useState<number>(1);
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
@@ -136,70 +136,63 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
     if (!activeProposal) return;
 
     try {
-      const metadata = typeof (activeProposal as any).metadata === "string"
-        ? JSON.parse((activeProposal as any).metadata) : (activeProposal as any).metadata;
-      const proposalData = { ...metadata, ...activeProposal };
-      const client = (proposalData as any).clientData || {};
-      const manager = (proposalData as any).accountManager || {};
       const clientName =
-        proposalData.clientName || client.companyName || client.name ||
-        (typeof (proposalData as any).client === "string" ? (proposalData as any).client : (proposalData as any).client?.name) ||
-        (proposalData as any).cliente ||
-        (proposalData as any).company?.name ||
+        activeProposal.clientName ||
+        (activeProposal as any).cliente ||
+        (activeProposal as any).company?.name ||
         'Cliente Não Informado';
 
       const projectName =
-        proposalData.projectName ||
-        proposalData.title ||
-        (proposalData as any).descricao ||
+        activeProposal.projectName ||
+        activeProposal.title ||
+        (activeProposal as any).descricao ||
         'Projeto Comercial Integrado';
 
       const code =
-        proposalData.code ||
-        proposalData.proposalNumber ||
-        `PROP-${proposalData.id?.substring(0, 8).toUpperCase() || '2026'}`;
+        activeProposal.code ||
+        activeProposal.proposalNumber ||
+        `PROP-${activeProposal.id?.substring(0, 8).toUpperCase() || '2026'}`;
 
-      const dateStr = proposalData.createdAt
-        ? new Date(proposalData.createdAt).toLocaleDateString('pt-BR')
+      const dateStr = activeProposal.createdAt
+        ? new Date(activeProposal.createdAt).toLocaleDateString('pt-BR')
         : new Date().toLocaleDateString('pt-BR');
 
       const sellerName =
-        (proposalData as any).sellerName || manager.name || (typeof manager === "string" ? manager : "") ||
-        (proposalData as any).seller?.name ||
-        (proposalData as any).usuarioCriador ||
+        (activeProposal as any).sellerName ||
+        (activeProposal as any).seller?.name ||
+        (activeProposal as any).usuarioCriador ||
         'Gerente de Contas Double';
 
       const sellerEmail =
-        (proposalData as any).sellerEmail || manager.email ||
-        (proposalData as any).seller?.email ||
+        (activeProposal as any).sellerEmail ||
+        (activeProposal as any).seller?.email ||
         'comercial@doubletelecom.com.br';
 
       const sellerPhone =
-        (proposalData as any).sellerPhone || manager.phone ||
-        (proposalData as any).seller?.phone ||
+        (activeProposal as any).sellerPhone ||
+        (activeProposal as any).seller?.phone ||
         '(11) 4004-0000';
 
       const clientEmail =
-        (proposalData as any).clientEmail || client.email ||
-        (proposalData as any).company?.email ||
+        (activeProposal as any).clientEmail ||
+        (activeProposal as any).company?.email ||
         '';
 
       const clientPhone =
-        (proposalData as any).clientPhone || client.phone ||
-        (proposalData as any).company?.phone ||
+        (activeProposal as any).clientPhone ||
+        (activeProposal as any).company?.phone ||
         '';
 
       const contactName =
-        (proposalData as any).contactName || client.contactName ||
-        (proposalData as any).clientContact ||
+        (activeProposal as any).contactName ||
+        (activeProposal as any).clientContact ||
         '';
 
       // Parse items
       const rawItems =
-        (proposalData as any).products ||
-        proposalData.items ||
-        (proposalData as any).produtos ||
-        (proposalData as any).servicos ||
+        activeProposal.items ||
+        (activeProposal as any).produtos ||
+        (activeProposal as any).servicos ||
         [];
 
       let parsedProducts: Array<{
@@ -212,51 +205,47 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
 
       if (Array.isArray(rawItems) && rawItems.length > 0) {
         parsedProducts = rawItems.map((item: any, i: number) => ({
-          name: item.name || item.type || item.descricao || item.produto || `Item ${i + 1}`,
-          details: [item.description || item.details || item.detalhes || item.velocidade, item.quantity != null ? `Quantidade: ${item.quantity}` : ''].filter(Boolean).join(' · '),
-          setup: Number(item.setup ?? item.setupFee ?? item.taxaInstalacao ?? 0),
-          monthly: Number(item.monthly ?? item.monthlyCost ?? item.monthlyFee ?? item.valorMensal ?? item.mensalidade ?? item.price ?? 0),
+          name: item.name || item.descricao || item.produto || `Item ${i + 1}`,
+          details: item.description || item.detalhes || item.velocidade || '',
+          setup: Number(item.setupFee || item.taxaInstalacao || item.setup || 0),
+          monthly: Number(item.monthlyFee || item.valorMensal || item.mensalidade || item.price || 0),
           discount: Number(item.discount || item.desconto || 0)
         }));
       } else {
-        const value = Number((proposalData as any).totalMonthly ?? (proposalData as any).value ?? proposalData.totalValue ?? (proposalData as any).valor ?? 0);
+        const value = Number(activeProposal.totalValue || (activeProposal as any).valor || 0);
         parsedProducts = [
           {
-            name: proposalData.title || 'Serviços de Telecomunicação & TI',
+            name: activeProposal.title || 'Serviços de Telecomunicação & TI',
             details: 'Solução sob medida de conectividade e segurança perimetral',
-            setup: Number((proposalData as any).totalSetup ?? 0),
-            monthly: value
+            setup: 0,
+            monthly: value > 0 ? value : 2990
           }
         ];
       }
 
-      const totalSetup = Number((proposalData as any).totalSetup ?? parsedProducts.reduce((acc, p) => acc + (p.setup || 0), 0));
+      const totalSetup = parsedProducts.reduce((acc, p) => acc + (p.setup || 0), 0);
       const grossMonthly = parsedProducts.reduce((acc, p) => acc + (p.monthly || 0), 0);
 
-      let discountPercent = Number(
-        (proposalData as any).discountPercent ||
-        (proposalData as any).descontoPercentual ||
-        (proposalData as any).desconto ||
+      const discountPercent = Number(
+        (activeProposal as any).discountPercent ||
+        (activeProposal as any).descontoPercentual ||
+        (activeProposal as any).desconto ||
         0
       );
 
-      let discountValue =
+      const discountValue =
         discountPercent > 0
           ? (grossMonthly * discountPercent) / 100
-          : Number((proposalData as any).descontoValor || 0);
+          : Number((activeProposal as any).descontoValor || 0);
 
-      const finalMonthly = Number((proposalData as any).totalMonthly ?? Math.max(0, grossMonthly - discountValue));
-      if ((proposalData as any).totalMonthly != null && grossMonthly > 0) {
-        discountValue = Math.max(0, grossMonthly - finalMonthly);
-        discountPercent = discountValue / grossMonthly * 100;
-      }
-      const contractTerm = Number(proposalData.contractTerm || (proposalData as any).contractPeriod || (proposalData as any).vigencia || 24);
+      const finalMonthly = Math.max(0, grossMonthly - discountValue);
+      const contractTerm = Number(activeProposal.contractTerm || (activeProposal as any).vigencia || 24);
       const globalValue = totalSetup + finalMonthly * contractTerm;
 
       const mainProduct = parsedProducts[0]?.name || 'Internet Dedicada';
 
       setDisplayData({
-        id: proposalData.id,
+        id: activeProposal.id,
         code,
         clientName,
         clientEmail,
@@ -264,7 +253,7 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
         contactName,
         projectName,
         date: dateStr,
-        validityDays: Number((proposalData as any).validityDays || 15),
+        validityDays: Number((activeProposal as any).validityDays || 15),
         sellerName,
         sellerEmail,
         sellerPhone,
@@ -277,7 +266,7 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
         finalMonthly,
         contractTerm,
         globalValue,
-        notes: (proposalData as any).notes || ''
+        notes: (activeProposal as any).notes || ''
       });
     } catch (err) {
       console.warn('Erro ao normalizar dados da proposta:', err);
@@ -289,37 +278,8 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
     return num.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   };
 
-  const handlePrint = async () => {
-    if (!documentRef.current) return;
-    const frame = document.createElement('iframe');
-    frame.style.cssText = 'position:fixed;width:0;height:0;border:0';
-    document.body.appendChild(frame);
-    const doc = frame.contentDocument!;
-    doc.open();
-    doc.write('<!doctype html><html><head><title>Proposta Comercial</title></head><body></body></html>');
-    doc.close();
-    const styles = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'));
-    styles.forEach(style => doc.head.appendChild(style.cloneNode(true)));
-    const content = documentRef.current.cloneNode(true) as HTMLElement;
-    content.style.transform = 'none';
-    content.style.margin = '0';
-    content.classList.remove('space-y-10');
-    doc.body.appendChild(content);
-    const style = doc.createElement('style');
-    style.textContent = `:root { --crm-surface-rgb:255 255 255; --crm-ink-rgb:15 23 42; --crm-muted-rgb:71 85 105; --crm-border:#cbd5e1; }
-      body { margin:0; background:white; } .proposal-document-page { border-radius:0; box-shadow:none; overflow:visible; }
-      .proposal-document-page:first-child { height:297mm !important; }
-      .proposal-document-page:last-child { page-break-after:auto !important; }
-      * { -webkit-print-color-adjust:exact; print-color-adjust:exact; }`;
-    doc.head.appendChild(style);
-    await Promise.all(Array.from(doc.querySelectorAll('link[rel="stylesheet"]')).map(link => new Promise<void>(resolve => {
-      if ((link as HTMLLinkElement).sheet) resolve();
-      else { link.addEventListener('load', () => resolve(), { once:true }); link.addEventListener('error', () => resolve(), { once:true }); }
-    })));
-    await doc.fonts.ready;
-    frame.contentWindow!.addEventListener('afterprint', () => frame.remove(), { once:true });
-    frame.contentWindow!.focus();
-    frame.contentWindow!.print();
+  const handlePrint = () => {
+    window.print();
   };
 
   const handleDownloadPdf = async () => {
@@ -343,47 +303,18 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
 
       for (let i = 0; i < pages.length; i++) {
         const pageEl = pages[i];
-
+        if (i > 0) pdf.addPage('a4', 'portrait');
 
         const canvas = await html2canvas(pageEl, {
           scale: 2,
           useCORS: true,
           allowTaint: true,
-          backgroundColor: "#ffffff",
-          onclone: (doc) => {
-            doc.documentElement.classList.remove('dark');
-            doc.documentElement.style.cssText += ';--crm-surface-rgb:255 255 255;--crm-ink-rgb:15 23 42;--crm-muted-rgb:71 85 105;--crm-border:#cbd5e1';
-            const content = doc.querySelector('.proposal-view-container > div') as HTMLElement;
-            if (content) content.style.transform = 'none';
-          },
+          backgroundColor: "rgb(var(--crm-surface-rgb) / 1)",
           logging: false
         });
 
-        // Break only between rows/sections whenever possible; preserve the A4 aspect ratio.
-        const ratio = canvas.width / pageEl.offsetWidth;
-        const top = pageEl.getBoundingClientRect().top;
-        const boundaries = Array.from(pageEl.querySelectorAll('tr, h3, p, .mb-6, .mb-4, [data-pdf-keep]'))
-          .filter(el => !el.parentElement?.closest('[data-pdf-keep]'))
-          .map(el => Math.round((el.getBoundingClientRect().top - top) / zoomScale * ratio))
-          .sort((a, b) => a - b);
-        if (i === 0) {
-          pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
-          continue;
-        }
-        const pageHeight = Math.floor(canvas.width * 277 / 210);
-        let offset = 0;
-        while (offset < canvas.height) {
-          const limit = Math.min(offset + pageHeight, canvas.height);
-          const candidates = boundaries.filter(y => y > offset + pageHeight * 0.6 && y <= limit);
-          const end = limit < canvas.height && candidates.length ? candidates[candidates.length - 1] : limit;
-          const slice = document.createElement('canvas');
-          slice.width = canvas.width;
-          slice.height = end - offset;
-          slice.getContext('2d')!.drawImage(canvas, 0, offset, canvas.width, slice.height, 0, 0, canvas.width, slice.height);
-          if (i > 0 || offset > 0) pdf.addPage('a4', 'portrait');
-          pdf.addImage(slice.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 10, 210, slice.height * 210 / canvas.width, undefined, 'FAST');
-          offset = end;
-        }
+        const imgData = canvas.toDataURL('image/jpeg', 0.95);
+        pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
       }
 
       const safeClient = displayData.clientName.replace(/[^a-zA-Z0-9]/g, '_');
@@ -399,10 +330,10 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
   // Dimensions of page for A4
   const a4PageStyle: React.CSSProperties = {
     width: '210mm',
-    minHeight: '297mm',
+    height: '297mm',
     margin: '0 auto',
     pageBreakAfter: 'always',
-    pageBreakInside: 'auto',
+    pageBreakInside: 'avoid',
     position: 'relative'
   };
 
@@ -415,15 +346,7 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
     <div className="min-h-screen bg-[rgb(var(--crm-surface-2-rgb)_/_1)] text-[rgb(var(--crm-ink-rgb)_/_1)] flex flex-col">
       {/* Media print style overrides */}
       <style>{`
-        .proposal-document-page { overflow-wrap: anywhere; }
-        .proposal-document-page:first-child { --crm-ink-rgb:255 255 255; --crm-muted-rgb:219 234 254; }
-        .proposal-document-page:first-child h1 { color:white; }
-        @page { size: A4; margin: 0; }
         @media print {
-          tr, .mb-4, [data-pdf-keep] { break-inside: avoid; }
-          thead { display: table-header-group; }
-          [role="dialog"] { position: static !important; transform: none !important; max-height: none !important; overflow: visible !important; }
-          .proposal-view-container, main { overflow: visible !important; }
           body, html {
             margin: 0 !important;
             padding: 0 !important;
@@ -434,15 +357,14 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
           }
           .proposal-document-page {
             width: 210mm !important;
-            height: auto !important;
-            min-height: 297mm !important;
+            height: 297mm !important;
             margin: 0 !important;
             padding: 0 !important;
             box-shadow: none !important;
             border: none !important;
             page-break-after: always !important;
-            page-break-inside: auto !important;
-            overflow: visible !important;
+            page-break-inside: avoid !important;
+            overflow: hidden !important;
           }
           .proposal-view-container {
             padding: 0 !important;
@@ -513,7 +435,7 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
             }`}
           >
             <FileText className="w-3.5 h-3.5" />
-            <span>Documento A4</span>
+            <span>Documento A4 (2 Págs)</span>
           </button>
           <button
             onClick={() => setActiveTab('presentation')}
@@ -628,7 +550,7 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
               {/* PAGE 1: Capa Comercial Executiva (Exatamente igual ao código de TemplatesPropostas.jsx) */}
               <div
                 className="proposal-document-page bg-[rgb(var(--crm-surface-rgb)_/_1)] border border-[var(--crm-border)] rounded-lg shadow-2xl overflow-hidden relative select-none"
-                style={{ ...a4PageStyle, height: '297mm' }}
+                style={a4PageStyle}
               >
                 {/* Background Image & Overlay */}
                 <div
@@ -778,7 +700,7 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
                 className="proposal-document-page bg-[rgb(var(--crm-surface-rgb)_/_1)] border border-[var(--crm-border)] rounded-lg shadow-2xl overflow-hidden relative select-none"
                 style={a4PageStyle}
               >
-                <div className="p-10 relative text-[rgb(var(--crm-ink-rgb)_/_1)] flex flex-col">
+                <div className="p-12 h-full relative text-[rgb(var(--crm-ink-rgb)_/_1)] flex flex-col justify-between">
                   <div>
                     {/* Header */}
                     <div className="flex justify-between items-start mb-6 pb-4 border-b border-[var(--crm-border)]">
@@ -850,7 +772,7 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
                                 {formatCurrency(prod.monthly)}
                               </td>
                               <td className="border border-[var(--crm-border)] px-4 py-2.5 text-center text-emerald-600 font-medium">
-                                {displayData.discountPercent > 0 ? `${Number(displayData.discountPercent.toFixed(2))}%` : '-'}
+                                {displayData.discountPercent > 0 ? `${displayData.discountPercent}%` : '-'}
                               </td>
                             </tr>
                           ))}
@@ -859,7 +781,7 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
                     </div>
 
                     {/* Section: Resumo Financeiro Detalhado */}
-                    <div className="mb-6" data-pdf-keep>
+                    <div className="mb-6">
                       <h3 className="text-base font-bold text-[rgb(var(--crm-ink-rgb)_/_1)] mb-2">Resumo Financeiro Detalhado</h3>
                       <div className="bg-gradient-to-br from-[rgb(var(--crm-surface-rgb)_/_1)] to-[rgb(var(--crm-surface-rgb)_/_1)] border-2 border-[var(--crm-border)] rounded-lg p-4">
                         <table className="w-full">
@@ -873,7 +795,7 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
                             {displayData.discountValue > 0 && (
                               <tr className="border-b border-[var(--crm-border)] text-emerald-700 dark:text-emerald-300">
                                 <td className="py-2 text-sm font-semibold">
-                                  Desconto Concedido ({Number(displayData.discountPercent.toFixed(2))}%):
+                                  Desconto Concedido ({displayData.discountPercent}%):
                                 </td>
                                 <td className="py-2 text-sm text-right font-semibold">
                                   - {formatCurrency(displayData.discountValue)}/mês
@@ -908,16 +830,15 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
                     </div>
 
                     {/* Section: Condições Comerciais */}
-                    <div data-pdf-keep className="mb-4 bg-[rgb(var(--crm-surface-rgb)_/_1)] border border-[var(--crm-border)] rounded-lg p-3 text-xs text-[rgb(var(--crm-muted-rgb)_/_1)] space-y-1">
+                    <div className="mb-4 bg-[rgb(var(--crm-surface-rgb)_/_1)] border border-[var(--crm-border)] rounded-lg p-3 text-xs text-[rgb(var(--crm-muted-rgb)_/_1)] space-y-1">
                       <p>• <strong>Validade da Proposta:</strong> {displayData.validityDays} dias a contar da emissão.</p>
                       <p>• <strong>Prazo de Ativação:</strong> Até 15 a 30 dias úteis após assinatura do contrato e validação de viabilidade técnica.</p>
                       <p>• <strong>Forma de Pagamento:</strong> Faturamento mensal via boleto bancário com vencimento no dia 10 de cada mês.</p>
                       <p>• <strong>Reajuste:</strong> Anual pela variação positiva acumulada do IPCA/IBGE ou índice oficial substituto.</p>
                     </div>
 
-                    {displayData.notes && <div className="mb-4 whitespace-pre-wrap break-words text-sm"><h3 className="font-bold">Observações</h3>{displayData.notes}</div>}
                     {/* Formal Signatures & Acceptance */}
-                    <div data-pdf-keep className="mt-4 pt-4 border-t border-[var(--crm-border)] grid grid-cols-2 gap-8 text-center text-xs text-[rgb(var(--crm-muted-rgb)_/_1)]">
+                    <div className="mt-4 pt-4 border-t border-[var(--crm-border)] grid grid-cols-2 gap-8 text-center text-xs text-[rgb(var(--crm-muted-rgb)_/_1)]">
                       <div>
                         <div className="h-10 border-b border-[var(--crm-border)] mb-1" />
                         <p className="font-semibold text-[rgb(var(--crm-ink-rgb)_/_1)]">{displayData.clientName}</p>
@@ -939,7 +860,7 @@ export const CommercialProposalView: React.FC<CommercialProposalViewProps> = ({
                         <p className="text-[rgb(var(--crm-muted-rgb)_/_1)]">www.doubletelecom.com.br</p>
                       </div>
                       <div className="text-right text-[rgb(var(--crm-muted-rgb)_/_1)]">
-                        <p>Detalhamento comercial</p>
+                        <p>Página 2 de 2</p>
                       </div>
                     </div>
                   </div>

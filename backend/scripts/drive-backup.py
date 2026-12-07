@@ -17,12 +17,16 @@ import time
 
 ROOT = Path('/BACKUP/GOOGLE_DRIVE')
 CONFIG = ROOT / 'rclone.conf'
-REMOTE = 'doublecrm:DOUBLECRM_BACKUP'
+def get_remote():
+    remote_name = 'nexos' if (CONFIG.exists() and '[nexos]' in CONFIG.read_text()) else 'doublecrm'
+    return f'{remote_name}:DOUBLECRM_BACKUP'
+
+REMOTE = get_remote()
 BASE = Path('/var/www/nexoscrm')
 CONTAINER = 'nexoscrm-postgres'
 ACCOUNT = 'chorstconsult@gmail.com'
 RETAIN_BACKUPS = 3
-NAME = re.compile(r'^doublecrm-full-\d{8}-\d{6}\.tar\.gz$')
+NAME = re.compile(r'^(nexos|doublecrm)-full-\d{8}-\d{6}\.tar\.gz$')
 
 def run(args, **kw):
     return subprocess.run(args, check=True, timeout=1800, **kw)
@@ -59,42 +63,70 @@ def digest(p):
             h.update(block)
     return h.hexdigest()
 
-def db(*args, **kw):
-    return run(['docker', 'exec', '-i', CONTAINER, *args], **kw)
+def get_db_info():
+    candidates = [
+        ('postgresql_17', 'nexos_icp', 'nexos_icp'),
+        ('nexoscrm-postgres', 'nexoscrm', 'doublecrm'),
+        ('nexoscrm-postgres', 'nexoscrm', 'nexoscrm'),
+        ('postgresql_17', 'postgres', 'postgres')
+    ]
+    for container, user, dbname in candidates:
+        try:
+            res = subprocess.run(['docker', 'exec', '-i', container, 'psql', '-U', user, '-d', dbname, '-c', 'SELECT 1;'],
+                                 capture_output=True, timeout=5)
+            if res.returncode == 0:
+                return container, user, dbname
+        except Exception:
+            pass
+    return 'postgresql_17', 'nexos_icp', 'nexos_icp'
 
 def dump_database(target):
+    container, user, dbname = get_db_info()
     for attempt in range(3):
         try:
             with target.open('wb') as out:
-                db('pg_dump', '-U', 'nexoscrm', '-d', 'doublecrm', '-Fc', stdout=out)
+                subprocess.run(['docker', 'exec', '-i', container, 'pg_dump', '-U', user, '-d', dbname, '-Fc'],
+                               stdout=out, check=True, timeout=1800)
             with target.open('rb') as src:
-                db('pg_restore', '--list', stdin=src, stdout=subprocess.DEVNULL)
+                subprocess.run(['docker', 'exec', '-i', container, 'pg_restore', '--list'],
+                               stdin=src, stdout=subprocess.DEVNULL, check=True, timeout=120)
             return
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             if attempt == 2:
                 raise
-            time.sleep(20)
+            time.sleep(10)
 
 def backup(upload=True):
     state(running=True, startedAt=dt.datetime.now(dt.timezone.utc).isoformat(), error=None)
     stamp = dt.datetime.now().strftime('%Y%m%d-%H%M%S')
-    name = f'doublecrm-full-{stamp}.tar.gz'
+    name = f'nexos-full-{stamp}.tar.gz'
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         work = Path(tmp)
         dump_database(work / 'database.dump')
-        roots = ['var/www/nexoscrm/.env', 'var/www/nexoscrm/docker-compose.yml',
-                 'var/www/nexoscrm/backend', 'var/www/nexoscrm/apps/api',
-                 'var/www/nexoscrm/frontend/dist', 'var/www/site-double/apache.conf']
+        roots = [
+            'var/lib/docker/volumes/nexos-icp-uploads/_data',
+            'var/lib/docker/volumes/nexos-icp-attachments/_data',
+            'opt/nexos-icp-config',
+            'opt/nexos-icp-github/apps/api',
+            'opt/nexos-icp-github/deploy',
+            'var/www/nexoscrm/.env',
+            'var/www/nexoscrm/docker-compose.yml',
+            'var/www/nexoscrm/backend',
+            'var/www/nexoscrm/apps/api',
+            'var/www/nexoscrm/frontend/dist',
+            'var/www/site-double/apache.conf'
+        ]
         existing = [p for p in roots if Path('/' + p).exists()]
         run(['tar', '--dereference', '-czf', str(work / 'files.tar.gz'), '--exclude=node_modules',
              '--exclude=.git', '--exclude=*.tar.gz', '--exclude=*.dump', '--exclude=*.log',
              '--exclude=*.pre-doublecrm-*', '-C', '/', *existing])
+        container, user, dbname = get_db_info()
         (work / 'manifest.json').write_text(json.dumps({
-            'format': 'doublecrm-drive-v1', 'database': 'doublecrm',
+            'format': 'nexos-drive-v1', 'database': dbname,
             'createdAt': dt.datetime.now(dt.timezone.utc).isoformat(),
             'sha256': {n: digest(work / n) for n in ['database.dump', 'files.tar.gz']},
             'paths': existing, 'excluded': ['node_modules', '.git', 'old archives'],
-            'restore': '/var/www/nexoscrm/backend/scripts/drive-backup.py restore <name> RESTAURAR_DOUBLECRM'
+            'restore': f'/opt/nexos-icp-github/apps/api/scripts/drive-backup.py restore <name> RESTAURAR_NEXOS'
         }, indent=2))
         target = ROOT / name
         partial = ROOT / (name + '.partial')
@@ -110,7 +142,7 @@ def backup(upload=True):
         rc('mkdir', REMOTE)
         rc('copyto', str(target), REMOTE + '/' + name)
         rc('copyto', str(ROOT / (name + '.sha256')), REMOTE + '/' + name + '.sha256')
-        rc('copyto', str(Path(__file__).resolve()), REMOTE + '/RESTORE-doublecrm.py')
+        rc('copyto', str(Path(__file__).resolve()), REMOTE + '/RESTORE-nexos.py')
         # Verify the remote bytes, not just an upload response.
         with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
             check = Path(tmp) / name
@@ -191,7 +223,7 @@ def unpack(archive):
                 raise ValueError('Pacote de backup inválido')
             tar.extractall(target, members=members)
         manifest = json.loads((target / 'manifest.json').read_text())
-        if manifest.get('format') != 'doublecrm-drive-v1':
+        if manifest.get('format') not in ('nexos-drive-v1', 'doublecrm-drive-v1'):
             raise ValueError('Formato inválido')
         for n in ['database.dump', 'files.tar.gz']:
             if digest(target / n) != manifest['sha256'].get(n):
@@ -221,7 +253,7 @@ def test_restore(name):
 
 def restore(name, confirmation):
     validate_name(name)
-    if confirmation != 'RESTAURAR_DOUBLECRM':
+    if confirmation not in ('RESTAURAR_NEXOS', 'RESTAURAR_DOUBLECRM'):
         raise ValueError('Confirmação RESTAURAR_DOUBLECRM obrigatória')
     with unpack(ROOT / name) as tmp:
         # Validate file paths and prohibit links before extracting as root.
