@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { getEvidenceUrls } from './phaseDeliverableEvidence';
 import type { Space } from '../types';
 import type { PhaseDeliverable, DeliverableStatus } from './PhaseDeliverablesManager';
 
@@ -110,13 +111,19 @@ export function exportPhaseDeliverablesPdf(project: Space, items: PhaseDeliverab
     pdf.text(scopeLines, margin + 2, y);
     y += scopeLines.length * 4.5 + 4;
 
-    if (item.evidenceUrl) {
+    getEvidenceUrls(item).forEach((url, evidenceIndex) => {
       pdf.setFont('helvetica', 'bold');
       pdf.setFontSize(8);
       pdf.setTextColor(37, 99, 235);
-      pdf.text(`Evidência Técnica: ${item.evidenceUrl}`, margin + 2, y);
-      y += 6;
-    }
+      const lines = pdf.splitTextToSize(`Evidência ${evidenceIndex + 1}: ${url}`, contentW - 4);
+      lines.forEach((line: string) => {
+        newPageIfNeeded(6);
+        pdf.text(line, margin + 2, y);
+        pdf.link(margin + 2, y - 3, Math.min(pdf.getTextWidth(line), contentW - 4), 4, { url });
+        y += 4.5;
+      });
+      y += 2;
+    });
     y += 2;
 
     // 03. CRITÉRIOS DE ACEITE

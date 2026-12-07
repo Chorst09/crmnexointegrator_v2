@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { Issue, Space } from '../types';
 import { exportPhaseDeliverablesPdf } from './phaseDeliverablePdfExport';
+import { getEvidenceUrls } from './phaseDeliverableEvidence';
 
 export type DeliverableStatus =
   | 'RASCUNHO'
@@ -44,6 +45,7 @@ export interface PhaseDeliverable {
   deliveredDate: string;
   scopeDescription: string;
   evidenceUrl: string;
+  evidenceUrls?: string[];
   technicalNotes: string;
   criteria: AcceptanceCriterion[];
   status: DeliverableStatus;
@@ -234,6 +236,8 @@ export default function PhaseDeliverablesManager({
 
     const updatedItem: PhaseDeliverable = {
       ...editingItem,
+      evidenceUrls: getEvidenceUrls(editingItem),
+      evidenceUrl: getEvidenceUrls(editingItem)[0] || '',
       updatedAt: new Date().toISOString()
     };
 
@@ -403,18 +407,19 @@ export default function PhaseDeliverablesManager({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      {item.evidenceUrl && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {getEvidenceUrls(item).map((url, index, urls) => (
                         <a
-                          href={item.evidenceUrl}
+                          key={url}
+                          href={url}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 rounded border border-[var(--crm-border)] px-2 py-1 text-[11px] font-semibold text-[var(--crm-ink)] hover:bg-[var(--crm-surface)]"
-                          title="Abrir evidência"
+                          title={`Abrir evidência: ${url}`}
                         >
-                          <ExternalLink className="h-3 w-3" /> Evidência
+                          <ExternalLink className="h-3 w-3" /> Evidência{urls.length > 1 ? ` ${index + 1}` : ''}
                         </a>
-                      )}
+                      ))}
                       <button
                         type="button"
                         onClick={() => handlePrintAcceptanceTerm(item)}
@@ -425,7 +430,7 @@ export default function PhaseDeliverablesManager({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setEditingItem({ ...item })}
+                        onClick={() => setEditingItem({ ...item, evidenceUrls: getEvidenceUrls(item).length ? getEvidenceUrls(item) : [''] })}
                         className="inline-flex items-center gap-1 rounded border border-[#2563eb]/40 bg-[#2563eb]/10 px-2.5 py-1 text-[11px] font-bold text-[#38bdf8] hover:bg-[#2563eb]/20"
                       >
                         <Edit3 className="h-3 w-3" /> Gerenciar / Aceite
@@ -590,14 +595,42 @@ export default function PhaseDeliverablesManager({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-[var(--crm-muted)] mb-1">Link da Evidência / Documentação (URL)</label>
-                  <input
-                    type="url"
-                    value={editingItem.evidenceUrl}
-                    onChange={(e) => setEditingItem({ ...editingItem, evidenceUrl: e.target.value })}
-                    placeholder="https://..."
-                    className="w-full rounded-lg border border-[var(--crm-border)] bg-[var(--crm-surface-2)] px-2.5 py-1.5 text-[var(--crm-ink)]"
-                  />
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-[11px] font-bold text-[var(--crm-muted)]">Links de Evidência / Documentação (URLs)</span>
+                    <button
+                      type="button"
+                      onClick={() => setEditingItem({ ...editingItem, evidenceUrls: [...(editingItem.evidenceUrls ?? [editingItem.evidenceUrl || '']), ''] })}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-[#38bdf8]"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Adicionar link
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {(editingItem.evidenceUrls ?? [editingItem.evidenceUrl || '']).map((url, index) => (
+                      <div key={index} className="flex items-center gap-2">
+                        <input
+                          type="url"
+                          aria-label={`Link da evidência ${index + 1}`}
+                          value={url}
+                          onChange={(e) => {
+                            const urls = [...(editingItem.evidenceUrls ?? [editingItem.evidenceUrl || ''])];
+                            urls[index] = e.target.value;
+                            setEditingItem({ ...editingItem, evidenceUrls: urls });
+                          }}
+                          placeholder="https://..."
+                          className="min-w-0 flex-1 rounded-lg border border-[var(--crm-border)] bg-[var(--crm-surface-2)] px-2.5 py-1.5 text-[var(--crm-ink)]"
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Remover link da evidência ${index + 1}`}
+                          onClick={() => setEditingItem({ ...editingItem, evidenceUrls: (editingItem.evidenceUrls ?? [editingItem.evidenceUrl || '']).filter((_, i) => i !== index) })}
+                          className="rounded p-1.5 text-rose-400 hover:bg-rose-500/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
 
