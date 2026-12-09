@@ -37,7 +37,8 @@ jobs:
       - name: Add VPS to known hosts
         run: |
           mkdir -p ~/.ssh
-          ssh-keyscan -H ${{ secrets.DOUBLE_VPS_HOST }} >> ~/.ssh/known_hosts
+          echo "|1|47jVGYxVod3omepegqx3r/YkEdQ=|YyllKvOz5lLS64TH7/a9JIN9DAU= ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJsnxe/1hkAq5b2TW3shYUvcN0yVgjQd14fXNc/qSzNupbnhvdES65xjDF/IybCclmch53cFT6M5SKEcrp78M0E=" >> ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
 
       - name: Deploy to VPS
         env:
