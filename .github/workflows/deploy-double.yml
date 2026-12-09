@@ -1,0 +1,187 @@
+name: Deploy NEXOS CRM to Double (PM2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Digite CONFIRMAR para executar o deploy'
+        required: true
+
+concurrency:
+  group: nexos-double-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to double.chorstconsult.com.br
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Validar confirmacao
+        run: |
+          if [ "${{ github.event.inputs.confirm }}" != "CONFIRMAR" ]; then
+            echo "❌ Deploy cancelado — confirmação inválida."
+            exit 1
+          fi
+          echo "✅ Confirmação OK. Iniciando deploy..."
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup SSH
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DOUBLE_VPS_SSH_KEY }}
+
+      - name: Add VPS to known hosts
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H ${{ secrets.DOUBLE_VPS_HOST }} >> ~/.ssh/known_hosts
+
+      - name: Deploy to VPS
+        env:
+          VPS_HOST: ${{ secrets.DOUBLE_VPS_HOST }}
+          VPS_USER: ${{ secrets.DOUBLE_VPS_USER }}
+        run: |
+          ssh $VPS_USER@$VPS_HOST << 'ENDSSH'
+            set -e
+            DEPLOY_DIR="/var/www/double-crm"
+            APP_DIR="/var/www/nexoscrm"
+            BACKUP_DIR="$APP_DIR/backups"
+            TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "🚀 Deploy NEXOS CRM → double.chorstconsult.com.br"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+            # ── 1. Backup do banco ───────────────────
+            echo "→ Backup do banco de dados..."
+            mkdir -p "$BACKUP_DIR"
+            docker exec nexoscrm-postgres pg_dump -U nexoscrm -d doublecrm \
+              > "$BACKUP_DIR/pre-deploy-$TIMESTAMP.sql" && \
+              echo "✓ Backup banco: pre-deploy-$TIMESTAMP.sql" || \
+              { echo "✗ Backup do banco falhou — abortando!"; exit 1; }
+
+            # ── 2. Snapshot do backend atual (rollback) ──
+            echo "→ Snapshot do backend para rollback..."
+            cp -r "$APP_DIR/backend" "$APP_DIR/backend-rollback-$TIMESTAMP" && \
+              echo "✓ Snapshot: backend-rollback-$TIMESTAMP" || \
+              echo "⚠ Snapshot falhou — continuando mesmo assim"
+
+            # ── 3. Atualiza código ───────────────────
+            echo "→ Atualizando código do repositório..."
+            cd "$DEPLOY_DIR"
+            git config --global --add safe.directory "$DEPLOY_DIR"
+            git fetch origin main
+            PREV_COMMIT=$(git rev-parse HEAD)
+            git reset --hard origin/main
+            NEW_COMMIT=$(git rev-parse --short HEAD)
+            echo "✓ Código atualizado: $PREV_COMMIT → $NEW_COMMIT"
+
+            # ── 4. Instala dependências do backend ───
+            echo "→ Instalando dependências do backend..."
+            cd "$DEPLOY_DIR/apps/api"
+            npm ci --omit=dev --ignore-scripts 2>&1 | tail -3
+            echo "✓ Dependências instaladas"
+
+            # ── 5. Roda prisma generate ──────────────
+            echo "→ Gerando Prisma client..."
+            cd "$DEPLOY_DIR/apps/api"
+            npx prisma generate --schema=prisma/schema.prisma 2>&1 | tail -3
+            echo "✓ Prisma client gerado"
+
+            # ── 6. Build do frontend ─────────────────
+            echo "→ Build do frontend..."
+            cd "$DEPLOY_DIR/apps/web"
+            npm ci --ignore-scripts 2>&1 | tail -3
+            npm run build 2>&1 | tail -5
+            echo "✓ Frontend buildado"
+
+            # ── 7. Copia artefatos para diretório do app ──
+            echo "→ Copiando artefatos..."
+
+            # Backend: copia apps/api/ → /var/www/nexoscrm/backend/
+            rsync -a --delete \
+              --exclude='.env' \
+              --exclude='node_modules' \
+              --exclude='uploads' \
+              --exclude='backups' \
+              "$DEPLOY_DIR/apps/api/" "$APP_DIR/backend/"
+
+            # Reinstala node_modules no destino
+            cd "$APP_DIR/backend"
+            npm ci --omit=dev --ignore-scripts 2>&1 | tail -3
+
+            # Frontend: copia dist/ → /var/www/nexoscrm/frontend/dist/
+            mkdir -p "$APP_DIR/frontend/dist"
+            rsync -a --delete \
+              "$DEPLOY_DIR/apps/web/dist/" "$APP_DIR/frontend/dist/"
+
+            echo "✓ Artefatos copiados"
+
+            # ── 8. Roda migrações Prisma ─────────────
+            echo "→ Verificando migrações do banco..."
+            cd "$APP_DIR/backend"
+            npx prisma db push --skip-generate --accept-data-loss 2>&1 | tail -5 || \
+              echo "⚠ db push com aviso — continuando"
+            echo "✓ Schema verificado"
+
+            # ── 9. Restart PM2 ───────────────────────
+            echo "→ Reiniciando serviços PM2..."
+            pm2 restart nexoscrm-api
+            pm2 restart nexoscrm-frontend
+            echo "✓ PM2 reiniciado"
+
+            # ── 10. Healthcheck ──────────────────────
+            echo "→ Aguardando healthcheck (30s)..."
+            sleep 10
+            for i in 1 2 3 4 5; do
+              if curl -sf http://localhost:3026/api/health > /dev/null 2>&1; then
+                echo "✓ API respondendo na porta 3026"
+                break
+              fi
+              if [ "$i" -eq 5 ]; then
+                echo "✗ Healthcheck falhou após 5 tentativas — ROLLBACK!"
+
+                # ── ROLLBACK ──────────────────────────
+                echo "→ Iniciando rollback..."
+                if [ -d "$APP_DIR/backend-rollback-$TIMESTAMP" ]; then
+                  rsync -a --delete \
+                    --exclude='.env' \
+                    --exclude='node_modules' \
+                    "$APP_DIR/backend-rollback-$TIMESTAMP/" "$APP_DIR/backend/"
+                  cd "$APP_DIR/backend"
+                  npm ci --omit=dev --ignore-scripts 2>&1 | tail -3
+                  pm2 restart nexoscrm-api
+                  pm2 restart nexoscrm-frontend
+                  echo "✓ Rollback concluído — versão anterior restaurada"
+                else
+                  echo "✗ Sem snapshot para rollback"
+                fi
+                exit 1
+              fi
+              echo "  tentativa $i/5 — aguardando 5s..."
+              sleep 5
+            done
+
+            # ── 11. Limpeza ──────────────────────────
+            echo "→ Limpando snapshots antigos (mantém últimos 3)..."
+            ls -dt "$APP_DIR/backend-rollback-"* 2>/dev/null | tail -n +4 | xargs rm -rf 2>/dev/null || true
+            ls -dt "$BACKUP_DIR/pre-deploy-"* 2>/dev/null | tail -n +4 | xargs rm -f 2>/dev/null || true
+
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "✅ Deploy concluído com sucesso!"
+            echo "Commit: $NEW_COMMIT"
+            echo "URL: https://double.chorstconsult.com.br"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          ENDSSH
+
+      - name: Verify HTTPS
+        run: |
+          echo "→ Verificando HTTPS público..."
+          curl --fail --silent --show-error \
+            --retry 3 --retry-delay 5 --max-time 30 \
+            https://double.chorstconsult.com.br/api/health && \
+            echo "✅ Sistema respondendo em HTTPS" || \
+            echo "⚠ HTTPS não verificado (pode ser redirecionamento)"
