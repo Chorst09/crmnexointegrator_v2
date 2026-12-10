@@ -37,15 +37,18 @@ jobs:
       - name: Add VPS to known hosts
         run: |
           mkdir -p ~/.ssh
-          echo "|1|47jVGYxVod3omepegqx3r/YkEdQ=|YyllKvOz5lLS64TH7/a9JIN9DAU= ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJsnxe/1hkAq5b2TW3shYUvcN0yVgjQd14fXNc/qSzNupbnhvdES65xjDF/IybCclmch53cFT6M5SKEcrp78M0E=" >> ~/.ssh/known_hosts
+          # A porta 22 é bloqueada pela provedora para IPs estrangeiros; SSH usa a 2222
+          ssh-keyscan -p 2222 -T 30 ${{ secrets.DOUBLE_VPS_HOST }} > ~/.ssh/known_hosts 2>/dev/null
           chmod 644 ~/.ssh/known_hosts
+          wc -l ~/.ssh/known_hosts
 
       - name: Deploy to VPS
         env:
           VPS_HOST: ${{ secrets.DOUBLE_VPS_HOST }}
           VPS_USER: ${{ secrets.DOUBLE_VPS_USER }}
+          VPS_PORT: 2222
         run: |
-          ssh $VPS_USER@$VPS_HOST << 'ENDSSH'
+          ssh -p $VPS_PORT -o ConnectTimeout=30 $VPS_USER@$VPS_HOST << 'ENDSSH'
             set -e
             DEPLOY_DIR="/var/www/double-crm"
             APP_DIR="/var/www/nexoscrm"
