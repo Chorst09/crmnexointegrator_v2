@@ -127,9 +127,8 @@ jobs:
 
             # ── 8. Roda migrações Prisma ─────────────
             echo "→ Aplicando schema no banco (prisma db push)..."
-            cd "$DEPLOY_DIR/apps/api"
-            set -a; source "$APP_DIR/backend/.env"; set +a
-            npx prisma db push --skip-generate --accept-data-loss 2>&1 | tail -5
+            cd "$APP_DIR/backend"
+            ./node_modules/.bin/prisma db push --skip-generate --accept-data-loss 2>&1 | tail -5
             echo "✓ Schema aplicado"
 
             # ── 9. Restart PM2 ───────────────────────
