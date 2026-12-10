@@ -50,6 +50,7 @@ jobs:
         run: |
           ssh -p $VPS_PORT -o ConnectTimeout=30 $VPS_USER@$VPS_HOST << 'ENDSSH'
             set -e
+            set -o pipefail
             DEPLOY_DIR="/var/www/double-crm"
             APP_DIR="/var/www/nexoscrm"
             BACKUP_DIR="$APP_DIR/backups"
@@ -86,7 +87,7 @@ jobs:
             # ── 4. Instala dependências do backend ───
             echo "→ Instalando dependências do backend..."
             cd "$DEPLOY_DIR/apps/api"
-            npm ci --omit=dev --ignore-scripts 2>&1 | tail -3
+            npm ci --ignore-scripts 2>&1 | tail -3
             echo "✓ Dependências instaladas"
 
             # ── 5. Roda prisma generate ──────────────
@@ -125,11 +126,11 @@ jobs:
             echo "✓ Artefatos copiados"
 
             # ── 8. Roda migrações Prisma ─────────────
-            echo "→ Verificando migrações do banco..."
-            cd "$APP_DIR/backend"
-            npx prisma db push --skip-generate --accept-data-loss 2>&1 | tail -5 || \
-              echo "⚠ db push com aviso — continuando"
-            echo "✓ Schema verificado"
+            echo "→ Aplicando schema no banco (prisma db push)..."
+            cd "$DEPLOY_DIR/apps/api"
+            set -a; source "$APP_DIR/backend/.env"; set +a
+            npx prisma db push --skip-generate --accept-data-loss 2>&1 | tail -5
+            echo "✓ Schema aplicado"
 
             # ── 9. Restart PM2 ───────────────────────
             echo "→ Reiniciando serviços PM2..."
