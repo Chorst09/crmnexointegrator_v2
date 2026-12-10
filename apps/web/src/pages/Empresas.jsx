@@ -181,6 +181,8 @@ export default function Empresas({ clientType = 'B2B' }) {
   const [editingCompany, setEditingCompany] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const PAGE_SIZE = 20;
   const [saving, setSaving] = useState(false);
   const [companyKickoffs, setCompanyKickoffs] = useState([]);
   const [companyKickoffsLoading, setCompanyKickoffsLoading] = useState(false);
@@ -286,6 +288,7 @@ export default function Empresas({ clientType = 'B2B' }) {
   };
 
   const filteredEmpresas = useMemo(() => {
+    setCurrentPage(1);
     const term = searchTerm.trim().toLowerCase();
     return empresasArray.filter((e) => {
       if (statusFilter && e.status !== statusFilter) return false;
@@ -305,6 +308,21 @@ export default function Empresas({ clientType = 'B2B' }) {
       return hay.includes(term);
     });
   }, [empresasArray, searchTerm, statusFilter]);
+
+  const totalPages = Math.ceil(filteredEmpresas.length / PAGE_SIZE);
+  const paginatedEmpresas = filteredEmpresas.slice(
+    (currentPage - 1) * PAGE_SIZE,
+    currentPage * PAGE_SIZE
+  );
+  const pagination = {
+    from: filteredEmpresas.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1,
+    to: Math.min(currentPage * PAGE_SIZE, filteredEmpresas.length),
+    total: filteredEmpresas.length,
+    hasPrevious: currentPage > 1,
+    hasNext: currentPage < totalPages,
+    onPrevious: () => setCurrentPage((p) => Math.max(1, p - 1)),
+    onNext: () => setCurrentPage((p) => Math.min(totalPages, p + 1)),
+  };
 
   const kpis = useMemo(() => {
     const total = empresasArray.length;
@@ -709,10 +727,11 @@ export default function Empresas({ clientType = 'B2B' }) {
 
       <ModernTable
         title={`Lista de ${entityLabelPlural}`}
-        data={filteredEmpresas}
+        data={paginatedEmpresas}
         columns={columns}
         searchTerm={searchTerm}
         onSearchChange={setSearchTerm}
+        pagination={pagination}
         filters={[
           {
             label: 'Status',
