@@ -17,6 +17,6 @@ jobs:
           }
           test_port double.chorstconsult.com.br 443
           test_port double.chorstconsult.com.br 80
-          test_port double.chorstconsult.com.br 22
+          test_port double.chorstconsult.com.br 2222
           test_port 209.50.241.25 22
           test_port github.com 443
