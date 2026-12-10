@@ -226,6 +226,8 @@ export default function LeadManagement() {
 
   const [newProspectionEntry, setNewProspectionEntry] = useState('');
   const [savingProspection, setSavingProspection] = useState(false);
+  const [currentLeadPage, setCurrentLeadPage] = useState(1);
+  const LEADS_PAGE_SIZE = 20;
 
   const addProspectionEntry = async () => {
     const text = newProspectionEntry.trim();
@@ -1130,6 +1132,7 @@ export default function LeadManagement() {
               <button type="button" className="crm-btn crm-btn-secondary" onClick={() => {
                 setSearchInput('');
                 setSearchTerm('');
+                setCurrentLeadPage(1);
               }}>
                 <X className="h-4 w-4" />
                 Limpar
@@ -1291,7 +1294,7 @@ export default function LeadManagement() {
               {[...filteredCompanies]
                 .filter((company) => company.status === 'LEAD')
                 .sort((a, b) => b.leadScore - a.leadScore)
-                .slice(0, 20)
+                .slice((currentLeadPage - 1) * LEADS_PAGE_SIZE, currentLeadPage * LEADS_PAGE_SIZE)
                 .map(company => (
                 <div 
                   key={company.id}
@@ -1416,6 +1419,44 @@ export default function LeadManagement() {
                 </div>
               ))}
             </div>
+
+            {/* Paginação */}
+            {(() => {
+              const totalLeads = [...filteredCompanies].filter(c => c.status === 'LEAD').length;
+              const totalPages = Math.ceil(totalLeads / LEADS_PAGE_SIZE);
+              if (totalLeads <= LEADS_PAGE_SIZE) return null;
+              const from = (currentLeadPage - 1) * LEADS_PAGE_SIZE + 1;
+              const to = Math.min(currentLeadPage * LEADS_PAGE_SIZE, totalLeads);
+              return (
+                <div className="flex items-center justify-between pt-4 border-t border-[color:var(--crm-border)]">
+                  <span className="text-sm text-[var(--crm-muted)]">
+                    Mostrando {from} a {to} de {totalLeads} leads
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCurrentLeadPage(p => Math.max(1, p - 1))}
+                      disabled={currentLeadPage === 1}
+                      className="crm-btn crm-btn-secondary px-3 py-1.5 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      Anterior
+                    </button>
+                    <span className="text-sm text-[var(--crm-muted)]">
+                      {currentLeadPage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCurrentLeadPage(p => Math.min(totalPages, p + 1))}
+                      disabled={currentLeadPage === totalPages}
+                      className="crm-btn crm-btn-secondary px-3 py-1.5 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      Próximo
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
           </GradientCard>
         </div>
       )}
