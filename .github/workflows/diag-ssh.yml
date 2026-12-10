@@ -4,20 +4,19 @@ jobs:
   diag:
     runs-on: ubuntu-latest
     steps:
-      - name: Testar conectividade com a VPS
+      - name: Testar portas
         run: |
-          echo "→ IP do runner:"
-          curl -s ifconfig.me || true
-          echo ""
-          for HOST in 200.142.149.2 double.chorstconsult.com.br; do
-            echo "→ Testando $HOST:22 ..."
-            if timeout 15 bash -c "</dev/tcp/$HOST/22" 2>/dev/null; then
-              echo "✓ $HOST:22 ABERTA"
+          echo "→ IP do runner: $(curl -s https://api.ipify.org || echo '?')"
+          test_port() {
+            local HOST=$1 PORT=$2
+            if timeout 12 bash -c "</dev/tcp/$HOST/$PORT" 2>/dev/null; then
+              echo "✓ $HOST:$PORT ABERTA"
             else
-              echo "✗ $HOST:22 INACESSÍVEL (timeout/refused)"
+              echo "✗ $HOST:$PORT INACESSÍVEL"
             fi
-          done
-      - name: Resolver DNS
-        run: |
-          echo "→ DNS:"
-          getent hosts double.chorstconsult.com.br || nslookup double.chorstconsult.com.br
+          }
+          test_port double.chorstconsult.com.br 443
+          test_port double.chorstconsult.com.br 80
+          test_port double.chorstconsult.com.br 22
+          test_port 209.50.241.25 22
+          test_port github.com 443
