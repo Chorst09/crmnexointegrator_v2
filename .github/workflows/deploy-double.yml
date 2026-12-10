@@ -157,6 +157,7 @@ jobs:
                     "$APP_DIR/backend-rollback-$TIMESTAMP/" "$APP_DIR/backend/"
                   cd "$APP_DIR/backend"
                   npm ci --omit=dev --ignore-scripts 2>&1 | tail -3
+                  ./node_modules/.bin/prisma generate 2>&1 | tail -1
                   pm2 restart nexoscrm-api
                   pm2 restart nexoscrm-frontend
                   echo "✓ Rollback concluído — versão anterior restaurada"
