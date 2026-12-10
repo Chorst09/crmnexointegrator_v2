@@ -1,0 +1,23 @@
+name: Diagnóstico SSH Double VPS
+on: workflow_dispatch
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Testar conectividade com a VPS
+        run: |
+          echo "→ IP do runner:"
+          curl -s ifconfig.me || true
+          echo ""
+          for HOST in 200.142.149.2 double.chorstconsult.com.br; do
+            echo "→ Testando $HOST:22 ..."
+            if timeout 15 bash -c "</dev/tcp/$HOST/22" 2>/dev/null; then
+              echo "✓ $HOST:22 ABERTA"
+            else
+              echo "✗ $HOST:22 INACESSÍVEL (timeout/refused)"
+            fi
+          done
+      - name: Resolver DNS
+        run: |
+          echo "→ DNS:"
+          getent hosts double.chorstconsult.com.br || nslookup double.chorstconsult.com.br
