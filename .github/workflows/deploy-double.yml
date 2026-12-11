@@ -1,11 +1,9 @@
 name: Deploy NEXOS CRM to Double (PM2)
-
+name: Deploy NEXOS CRM to Double (PM2)
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      confirm:
-        description: 'Digite CONFIRMAR para executar o deploy'
-        required: true
 
 concurrency:
   group: nexos-double-production
@@ -18,14 +16,6 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - name: Validar confirmacao
-        run: |
-          if [ "${{ github.event.inputs.confirm }}" != "CONFIRMAR" ]; then
-            echo "❌ Deploy cancelado — confirmação inválida."
-            exit 1
-          fi
-          echo "✅ Confirmação OK. Iniciando deploy..."
-
       - name: Checkout code
         uses: actions/checkout@v4
 
