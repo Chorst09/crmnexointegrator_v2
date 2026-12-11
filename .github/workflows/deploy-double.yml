@@ -1,5 +1,7 @@
 name: Deploy NEXOS CRM to Double (PM2)
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -101,9 +103,9 @@ jobs:
               --exclude='backups' \
               "$DEPLOY_DIR/apps/api/" "$APP_DIR/backend/"
 
-            # Reinstala node_modules no destino
+            # Reinstala node_modules no destino (sem --omit=dev para incluir prisma CLI)
             cd "$APP_DIR/backend"
-            npm ci --omit=dev --ignore-scripts 2>&1 | tail -3
+            npm install --ignore-scripts 2>&1 | tail -3
 
             # Frontend: copia dist/ → /var/www/nexoscrm/frontend/dist/
             mkdir -p "$APP_DIR/frontend/dist"
@@ -118,9 +120,22 @@ jobs:
             ./node_modules/.bin/prisma db push --skip-generate --accept-data-loss 2>&1 | tail -5
             echo "✓ Schema aplicado"
 
-            # ── 9. Restart PM2 ───────────────────────
+            # ── 9. Cria wrapper de inicialização ─────
+            cat > "$APP_DIR/start-api.sh" << 'STARTSCRIPT'
+#!/bin/bash
+cd /var/www/nexoscrm/backend
+exec node server.cjs
+STARTSCRIPT
+            chmod +x "$APP_DIR/start-api.sh"
+
+            # ── 10. Restart PM2 ──────────────────────
             echo "→ Reiniciando serviços PM2..."
-            pm2 restart nexoscrm-api
+            # Para processo com porta ocupada antes de reiniciar
+            pm2 stop nexoscrm-api 2>/dev/null || true
+            kill $(lsof -ti :3026) 2>/dev/null || true
+            sleep 2
+            pm2 start "$APP_DIR/start-api.sh" --name nexoscrm-api --interpreter bash 2>/dev/null || \
+              pm2 restart nexoscrm-api
             pm2 restart nexoscrm-frontend
             echo "✓ PM2 reiniciado"
 
