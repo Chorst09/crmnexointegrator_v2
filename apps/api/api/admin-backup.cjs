@@ -1106,8 +1106,8 @@ router.use('/drive', require('./drive-backup.cjs'));
 
 router.get('/routine-status', async (_req, res) => {
   try {
-    const backupDir = '/var/backups/crmnexointegrator_v2';
-    const logFile = '/var/log/crmnexointegrator_v2-backup.log';
+    const backupDir = process.env.NEXOS_BACKUP_DIR_ROUTINE || process.env.NEXOS_BACKUP_DIR || '/var/backups/crmnexointegrator_v2';
+    const logFile = process.env.NEXOS_BACKUP_LOG || '/var/log/crmnexointegrator_v2-backup.log';
     let files = [];
     let logSnippet = '';
 
@@ -1143,14 +1143,14 @@ router.get('/routine-status', async (_req, res) => {
       active: true,
       schedule: 'Segunda a Sexta às 17:00 (America/Sao_Paulo)',
       cronExpression: '0 17 * * 1-5',
-      database: 'nexoscrm',
-      databasePort: 5433,
-      domain: 'nexos.chorstconsult.com.br',
+      database: process.env.DB_NAME || process.env.POSTGRES_DB || 'nexos_icp',
+      databasePort: parseInt(process.env.DB_PORT || '5432'),
+      domain: process.env.PRODUCTION_DOMAIN || process.env.FRONTEND_URL || 'nexos.chorstconsult.com.br',
       retentionDays: 30,
       backupDir,
       logFile,
-      backupScript: '/var/www/crmnexointegrator_v2/scripts/backup-crmnexointegrator_v2.sh',
-      restoreScript: '/var/www/crmnexointegrator_v2/scripts/restore-crmnexointegrator_v2.sh',
+      backupScript: process.env.NEXOS_BACKUP_SCRIPT || '/var/www/crmnexointegrator_v2/scripts/backup-crmnexointegrator_v2.sh',
+      restoreScript: process.env.NEXOS_RESTORE_SCRIPT || '/var/www/crmnexointegrator_v2/scripts/restore-crmnexointegrator_v2.sh',
       totalFiles: files.length,
       files,
       latestBackup: files[0] || null,
