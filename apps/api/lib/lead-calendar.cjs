@@ -183,6 +183,18 @@ function createLeadCalendar({ prisma, authenticateToken }) {
     } catch { console.warn('Agenda LEAD: verifique migrações e configuração; sincronização pendente.'); }
     finally { running = false; }
   }
+  router.use(authenticateToken);
+  router.get('/status', async (req, res) => {
+    try {
+      const connections = await prisma.leadCalendarConnection.findMany({ where: { userId: userId(req) }, select: { provider: true, lastError: true, lastSyncedAt: true } });
+      const providers = ['google', 'microsoft'].map((provider) => {
+        let configured = true; try { config(provider); } catch { configured = false; }
+        const connection = connections.find((item) => item.provider === provider);
+        return { provider, configured, connected: Boolean(connection), lastError: connection?.lastError, lastSyncedAt: connection?.lastSyncedAt };
+      });
+      res.json({ providers });
+    } catch { res.status(503).json({ error: 'Agenda indisponível. Verifique a migração do banco.' }); }
+  });
   router.get('/:provider/callback', async (req, res) => {
     try {
       const provider = req.params.provider;
@@ -205,18 +217,6 @@ function createLeadCalendar({ prisma, authenticateToken }) {
       res.clearCookie(`lead_calendar_${provider}`, { path: '/api/lead-calendar', sameSite: 'lax', secure: c.redirectUri.startsWith('https:') });
       res.type('html').send('<!doctype html><meta charset="utf-8"><p>Agenda conectada. Você pode fechar esta janela e voltar ao CRM.</p>');
     } catch { res.status(400).send('Não foi possível conectar. Confira a configuração e tente novamente no CRM.'); }
-  });
-  router.use(authenticateToken);
-  router.get('/status', async (req, res) => {
-    try {
-      const connections = await prisma.leadCalendarConnection.findMany({ where: { userId: userId(req) }, select: { provider: true, lastError: true, lastSyncedAt: true } });
-      const providers = ['google', 'microsoft'].map((provider) => {
-        let configured = true; try { config(provider); } catch { configured = false; }
-        const connection = connections.find((item) => item.provider === provider);
-        return { provider, configured, connected: Boolean(connection), lastError: connection?.lastError, lastSyncedAt: connection?.lastSyncedAt };
-      });
-      res.json({ providers });
-    } catch { res.status(503).json({ error: 'Agenda indisponível. Verifique a migração do banco.' }); }
   });
   router.post('/:provider/connect', async (req, res) => {
     try {
