@@ -1,7 +1,5 @@
 name: Deploy NEXOS CRM to Double (PM2)
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
