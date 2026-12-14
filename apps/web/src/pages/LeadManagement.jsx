@@ -1340,23 +1340,26 @@ export default function LeadManagement() {
                         <Calendar className="w-4 h-4" />
                         Entrada: {formatDateBR(company.leadEntryDate || company.createdAt)}
                       </span>
-                      {company.leadNextAction && (
-                        <span className="flex items-center gap-1 min-w-0">
-                          <span className="shrink-0 text-[rgb(var(--crm-accent-rgb)_/_0.9)] font-medium">Próxima ação:</span>
-                          <span className="truncate max-w-[220px]" title={`${company.leadNextAction} • ${new Date(company.leadNextActionAt).toLocaleString('pt-BR')}`}>
-                            {company.leadNextAction}
-                          </span>
-                          <span className="shrink-0 text-[rgb(var(--crm-muted-rgb)_/_0.7)]">
-                            • {new Date(company.leadNextActionAt).toLocaleDateString('pt-BR')}
-                          </span>
-                        </span>
-                      )}
                       {company.status === 'LEAD' && (
                         <span className="font-bold text-[rgb(var(--crm-accent-rgb)_/_0.95)] shrink-0">
                           Clique para converter ou No Go
                         </span>
                       )}
                     </div>
+                    {company.leadNextAction && (
+                      <div className="mt-1.5 flex items-center gap-1.5 text-sm min-w-0">
+                        <span className="shrink-0 text-[rgb(var(--crm-accent-rgb)_/_0.9)] font-medium">Próxima ação:</span>
+                        <span
+                          className="truncate text-[rgb(var(--crm-muted-rgb)_/_1)]"
+                          title={`${company.leadNextAction} • ${new Date(company.leadNextActionAt).toLocaleString('pt-BR')}`}
+                        >
+                          {company.leadNextAction}
+                        </span>
+                        <span className="shrink-0 text-[rgb(var(--crm-muted-rgb)_/_0.6)] text-xs whitespace-nowrap">
+                          • {new Date(company.leadNextActionAt).toLocaleDateString('pt-BR')}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   
                   {company.status === 'LEAD' && (
