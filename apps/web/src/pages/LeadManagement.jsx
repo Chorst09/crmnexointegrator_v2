@@ -1309,7 +1309,7 @@ export default function LeadManagement() {
                   }}
                   className={`crm-card flex items-center justify-between p-4 hover:shadow-md dark:hover:shadow-soft-xl transition-all duration-200 ${company.status === 'LEAD' ? 'cursor-pointer hover:border-[rgb(var(--crm-accent-rgb)_/_0.45)]' : ''}`}
                 >
-                  <div className="flex-1">
+                  <div className="flex-1 min-w-0 mr-4">
                     <div className="flex items-center gap-3 mb-2">
                       <h3 className="text-lg font-semibold text-[rgb(var(--crm-ink-rgb)_/_1)] dark:text-[rgb(var(--crm-ink-rgb)_/_1)]">
                         {company.name}
@@ -1347,7 +1347,7 @@ export default function LeadManagement() {
                       )}
                     </div>
                     {company.leadNextAction && (
-                      <div className="mt-1.5 flex items-center gap-1.5 text-sm min-w-0">
+                      <div className="mt-1.5 flex items-center gap-1.5 text-sm min-w-0 overflow-hidden">
                         <span className="shrink-0 text-[rgb(var(--crm-accent-rgb)_/_0.9)] font-medium">Próxima ação:</span>
                         <span
                           className="truncate text-[rgb(var(--crm-muted-rgb)_/_1)]"
