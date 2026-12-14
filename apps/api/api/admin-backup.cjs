@@ -1162,6 +1162,72 @@ router.get('/routine-status', async (_req, res) => {
   }
 });
 
+// Restaura um arquivo .dump da rotina automática via pg_restore
+router.post('/routine-restore', async (req, res) => {
+  if (!canManageFullBackup(req.user)) {
+    return res.status(403).json({ error: 'Apenas MASTER ou ADMIN podem restaurar backups.' });
+  }
+  const confirmation = String(req.headers['x-restore-confirmation'] || '').trim();
+  if (confirmation !== 'RESTAURAR_DUMP') {
+    return res.status(400).json({ error: 'Confirmação obrigatória. Envie o header x-restore-confirmation: RESTAURAR_DUMP.' });
+  }
+  const { filename } = req.body || {};
+  if (!filename || typeof filename !== 'string') {
+    return res.status(400).json({ error: 'Nome do arquivo não informado.' });
+  }
+  // Apenas arquivos .dump da pasta /BACKUP/
+  const routineBackupDir = process.env.NEXOS_BACKUP_DIR_ROUTINE || process.env.NEXOS_BACKUP_DIR || '/BACKUP';
+  const safeName = path.basename(filename);
+  if (!/^[A-Za-z0-9._-]+\.dump$/.test(safeName)) {
+    return res.status(400).json({ error: 'Nome de arquivo inválido. Apenas arquivos .dump são aceitos.' });
+  }
+  const filePath = path.join(routineBackupDir, safeName);
+  const stat = await fs.stat(filePath).catch(() => null);
+  if (!stat || !stat.isFile()) {
+    return res.status(404).json({ error: `Arquivo não encontrado: ${safeName}` });
+  }
+
+  try {
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+
+    // Cria snapshot de segurança antes de restaurar
+    await appendRestoreLog({ event: 'routine_restore_start', filename: safeName, user: { id: req.user?.userId || req.user?.id, email: req.user?.email } });
+    let safety = null;
+    try {
+      safety = await createSafetyBackup();
+      await appendRestoreLog({ event: 'safety_backup', method: safety.method, name: safety.name });
+    } catch (e) {
+      await appendRestoreLog({ event: 'safety_backup_failed', error: e.message });
+    }
+
+    const dbContainer = process.env.NEXOS_DB_CONTAINER || 'postgresql_17';
+    const dbUser = process.env.DB_USER || 'nexos_icp';
+    const dbName = process.env.DB_NAME || 'nexos_icp';
+
+    await new Promise((resolve, reject) => {
+      const child = require('child_process').execFile(
+        'docker',
+        ['exec', '-i', dbContainer, 'pg_restore', '-U', dbUser, '-d', dbName, '--clean', '--if-exists', '--no-owner', '--no-privileges'],
+        { timeout: 300000, maxBuffer: 1024 * 1024 * 512 },
+        (err) => (err && err.code !== 0 ? reject(err) : resolve())
+      );
+      const fileStream = require('fs').createReadStream(filePath);
+      fileStream.pipe(child.stdin);
+      fileStream.on('error', reject);
+      child.on('error', reject);
+    });
+
+    await appendRestoreLog({ event: 'routine_restore_success', filename: safeName });
+    await scheduleAppRestart();
+
+    res.json({ success: true, message: `Backup ${safeName} restaurado com sucesso. O sistema será reiniciado em instantes.`, filename: safeName, safetyBackup: safety?.name || null });
+  } catch (err) {
+    await appendRestoreLog({ event: 'routine_restore_error', filename: safeName, error: err.message });
+    res.status(500).json({ error: `Erro ao restaurar ${safeName}: ${err.message}` });
+  }
+});
+
 router.get('/export', async (req, res) => {
   try {
     req.setTimeout?.(0);

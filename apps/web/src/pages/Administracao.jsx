@@ -446,6 +446,7 @@ export default function Administracao() {
   const [savingSecurity, setSavingSecurity] = useState(false);
   const [backupLoading, setBackupLoading] = useState(false);
   const [restoreLoading, setRestoreLoading] = useState(false);
+  const [routineRestoring, setRoutineRestoring] = useState(''); // filename sendo restaurado
   const [backupResult, setBackupResult] = useState('');
   const [backupModulesSummary, setBackupModulesSummary] = useState(null);
   const [restoreModulesSummary, setRestoreModulesSummary] = useState(null);
@@ -1176,6 +1177,30 @@ export default function Administracao() {
       setRoutineLoading(false);
     }
   }, []);
+
+  const handleRoutineRestore = useCallback(async (filename) => {
+    if (!window.confirm(`⚠️ ATENÇÃO\n\nIsso vai substituir TODOS os dados atuais pelo backup:\n\n${filename}\n\nUm backup de segurança será criado automaticamente antes.\n\nConfirma a restauração?`)) return;
+    if (!window.confirm(`Tem certeza? Esta ação não pode ser desfeita.\n\nO sistema será reiniciado após a restauração.`)) return;
+    try {
+      setRoutineRestoring(filename);
+      const res = await fetch(buildApiUrl('/admin/backup/routine-restore'), {
+        method: 'POST',
+        headers: { ...getAuthHeaders(), 'Content-Type': 'application/json', 'x-restore-confirmation': 'RESTAURAR_DUMP' },
+        body: JSON.stringify({ filename })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        alert(`✅ ${data.message || 'Backup restaurado com sucesso!'}\n\nBackup de segurança criado: ${data.safetyBackup || 'N/A'}\n\nO sistema será reiniciado em instantes.`);
+        await fetchRoutineStatus();
+      } else {
+        alert(`❌ Erro ao restaurar: ${data.error || 'Falha desconhecida.'}`);
+      }
+    } catch (e) {
+      alert(`❌ Erro de conexão: ${e.message}`);
+    } finally {
+      setRoutineRestoring('');
+    }
+  }, [fetchRoutineStatus]);
 
   useEffect(() => {
     if (activeTab === 'backup') {
@@ -2763,7 +2788,7 @@ export default function Administracao() {
                           <th className="px-4 py-3">Tamanho</th>
                           <th className="px-4 py-3">Data / Hora de Geração</th>
                           <th className="px-4 py-3">Formato</th>
-                          <th className="px-4 py-3 text-right">Integridade</th>
+                          <th className="px-4 py-3 text-right">Ação</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--crm-border)]">
@@ -2784,9 +2809,14 @@ export default function Administracao() {
                               </span>
                             </td>
                             <td className="px-4 py-3 text-right">
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[rgb(var(--crm-surface-rgb)_/_1)] text-[rgb(var(--crm-ink-rgb)_/_1)] border border-[var(--crm-border)]">
-                                Não verificada nesta consulta
-                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRoutineRestore(file.name)}
+                                disabled={!!routineRestoring}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                              >
+                                {routineRestoring === file.name ? '⏳ Restaurando...' : '♻️ Restaurar'}
+                              </button>
                             </td>
                           </tr>
                         ))}
