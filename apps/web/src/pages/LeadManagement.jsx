@@ -1328,23 +1328,31 @@ export default function LeadManagement() {
                     </div>
                     
                     <div className="flex items-center gap-4 text-sm text-[rgb(var(--crm-muted-rgb)_/_1)] dark:text-[rgb(var(--crm-ink-rgb)_/_1)]">
-                      <span className="flex items-center gap-1">
+                      <span className="flex items-center gap-1 shrink-0">
                         <Target className="w-4 h-4" />
                         {company.opportunities?.length || 0} oportunidades
                       </span>
-                      <span className="flex items-center gap-1">
+                      <span className="flex items-center gap-1 shrink-0">
                         <Users className="w-4 h-4" />
                         {company.contacts?.length || 0} contatos
                       </span>
-                      <span className="flex items-center gap-1">
+                      <span className="flex items-center gap-1 shrink-0">
                         <Calendar className="w-4 h-4" />
                         Entrada: {formatDateBR(company.leadEntryDate || company.createdAt)}
                       </span>
-                      {company.leadNextAction && <span>
-                        Próxima ação: {company.leadNextAction} • {new Date(company.leadNextActionAt).toLocaleString('pt-BR')}
-                      </span>}
+                      {company.leadNextAction && (
+                        <span className="flex items-center gap-1 min-w-0">
+                          <span className="shrink-0 text-[rgb(var(--crm-accent-rgb)_/_0.9)] font-medium">Próxima ação:</span>
+                          <span className="truncate max-w-[220px]" title={`${company.leadNextAction} • ${new Date(company.leadNextActionAt).toLocaleString('pt-BR')}`}>
+                            {company.leadNextAction}
+                          </span>
+                          <span className="shrink-0 text-[rgb(var(--crm-muted-rgb)_/_0.7)]">
+                            • {new Date(company.leadNextActionAt).toLocaleDateString('pt-BR')}
+                          </span>
+                        </span>
+                      )}
                       {company.status === 'LEAD' && (
-                        <span className="font-bold text-[rgb(var(--crm-accent-rgb)_/_0.95)]">
+                        <span className="font-bold text-[rgb(var(--crm-accent-rgb)_/_0.95)] shrink-0">
                           Clique para converter ou No Go
                         </span>
                       )}
