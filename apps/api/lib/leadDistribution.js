@@ -527,12 +527,13 @@ export async function createOpportunityForLead(
     }
 
     // Determinar tenantCompanyId: usar do vendedor, da empresa, ou null
-    const sellerTenant = assignedSeller.tenantCompanyId || null;
+    const sellerTenant = assignedSeller.tenantCompanyId ? String(assignedSeller.tenantCompanyId) : null;
     const companyWithTenant = await prisma.company.findUnique({
       where: { id: companyId },
       select: { tenantCompanyId: true }
     });
-    const resolvedTenantCompanyId = sellerTenant || companyWithTenant?.tenantCompanyId || null;
+    const companyTenant = companyWithTenant?.tenantCompanyId ? String(companyWithTenant.tenantCompanyId) : null;
+    const resolvedTenantCompanyId = sellerTenant || companyTenant || null;
 
     const opportunity = await prisma.opportunity.create({
       data: {
