@@ -405,7 +405,7 @@ export async function createOpportunityForLead(
       },
       include: {
         owner: {
-          select: { id: true, name: true, email: true, regionId: true, quota: true }
+          select: { id: true, name: true, email: true, regionId: true, quota: true, tenantCompanyId: true }
         }
       }
     });
@@ -478,7 +478,7 @@ export async function createOpportunityForLead(
           accessB2B: true
         },
         select: {
-          id: true, name: true, email: true, regionId: true, quota: true
+          id: true, name: true, email: true, regionId: true, quota: true, tenantCompanyId: true
         }
       });
       if (!assignedSeller) {
@@ -492,7 +492,7 @@ export async function createOpportunityForLead(
           accessB2B: true
         },
         select: {
-          id: true, name: true, email: true, regionId: true, quota: true
+          id: true, name: true, email: true, regionId: true, quota: true, tenantCompanyId: true
         }
       });
     }
@@ -511,14 +511,14 @@ export async function createOpportunityForLead(
       assignedSeller = await prisma.user.findFirst({
         where: { accessB2B: true },
         orderBy: { name: 'asc' },
-        select: { id: true, name: true, email: true, regionId: true, quota: true }
+        select: { id: true, name: true, email: true, regionId: true, quota: true, tenantCompanyId: true }
       });
     }
 
     if (!assignedSeller) {
       assignedSeller = await prisma.user.findFirst({
         orderBy: { createdAt: 'asc' },
-        select: { id: true, name: true, email: true, regionId: true, quota: true }
+        select: { id: true, name: true, email: true, regionId: true, quota: true, tenantCompanyId: true }
       });
     }
 
@@ -526,13 +526,13 @@ export async function createOpportunityForLead(
       throw new Error('Nenhum usuário ou vendedor disponível no sistema');
     }
 
-    // Criar oportunidade
-    const resolvedProjectName = normalizeProjectName(
-      projectName,
-      `Projeto ${company.name}`
-    );
-    const resolvedProjectClientType = normalizeProjectClientType(projectClientType);
-    const leadEntryDate = company.leadEntryDate || company.createdAt || new Date();
+    // Determinar tenantCompanyId: usar do vendedor, da empresa, ou null
+    const sellerTenant = assignedSeller.tenantCompanyId || null;
+    const companyWithTenant = await prisma.company.findUnique({
+      where: { id: companyId },
+      select: { tenantCompanyId: true }
+    });
+    const resolvedTenantCompanyId = sellerTenant || companyWithTenant?.tenantCompanyId || null;
 
     const opportunity = await prisma.opportunity.create({
       data: {
@@ -546,7 +546,8 @@ export async function createOpportunityForLead(
         leadEntryDate,
         source: 'MANUAL',
         companyId,
-        ownerId: assignedSeller.id
+        ownerId: assignedSeller.id,
+        tenantCompanyId: resolvedTenantCompanyId
       },
       include: {
         company: true,
