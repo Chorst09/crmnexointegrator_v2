@@ -498,12 +498,12 @@ export async function createOpportunityForLead(
         title: `Oportunidade - ${resolvedProjectName}`,
         projectName: resolvedProjectName,
         projectClientType: resolvedProjectClientType,
-        description: `Lead automático gerado para ${company.name}`,
-        value: 0, // Será atualizado pelo vendedor
-        probability: 25, // Probabilidade inicial baixa
-        stage: 'LEAD',
+        description: `Lead convertido para ${company.name}`,
+        value: 0,
+        probability: 25,
+        stage: 'QUALIFICATION',
         leadEntryDate,
-        source: 'MANUAL', // Pode ser ajustado conforme a origem
+        source: 'MANUAL',
         companyId,
         ownerId: assignedSeller.id
       },
@@ -536,9 +536,9 @@ export async function createOpportunityForLead(
       opportunity,
       assignedSeller,
       companyStatus: syncResult?.status || company.status,
-      convertedToOpportunity: false,
+      convertedToOpportunity: true,
       strategyUsed: sellerId ? 'MANUAL' : strategy,
-      message: 'Lead distribuído para avaliação do vendedor'
+      message: 'Lead convertido em oportunidade com sucesso'
     };
   } catch (error) {
     console.error('Erro ao criar oportunidade para lead:', error);
