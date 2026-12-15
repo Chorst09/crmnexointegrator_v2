@@ -410,16 +410,32 @@ export async function createOpportunityForLead(
     });
 
     if (existingOpportunity) {
+      // Se a oportunidade ainda está em LEAD, avança para QUALIFICATION
+      if (existingOpportunity.stage === 'LEAD') {
+        const updatedOpportunity = await prisma.opportunity.update({
+          where: { id: existingOpportunity.id },
+          data: { stage: 'QUALIFICATION' },
+          include: {
+            owner: { select: { id: true, name: true, email: true, regionId: true, quota: true } }
+          }
+        });
+        const syncResult = await syncCompanyStatusWithOpportunityPipeline(companyId);
+        return {
+          opportunity: updatedOpportunity,
+          assignedSeller: updatedOpportunity.owner,
+          companyStatus: syncResult?.status || company.status,
+          convertedToOpportunity: true,
+          message: 'Lead convertido em oportunidade com sucesso'
+        };
+      }
+      // Já está em estágio avançado
       const syncResult = await syncCompanyStatusWithOpportunityPipeline(companyId);
-      const alreadyConverted = existingOpportunity.stage !== 'LEAD';
       return {
         opportunity: existingOpportunity,
         assignedSeller: existingOpportunity.owner,
         companyStatus: syncResult?.status || company.status,
-        convertedToOpportunity: alreadyConverted,
-        message: alreadyConverted
-          ? 'Lead já convertido em oportunidade'
-          : 'Lead já distribuído e aguardando avaliação do vendedor'
+        convertedToOpportunity: true,
+        message: 'Lead já convertido em oportunidade'
       };
     }
 
