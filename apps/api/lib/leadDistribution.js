@@ -548,6 +548,14 @@ export async function createOpportunityForLead(
     const companyTenant = companyWithTenant?.tenantCompanyId ? String(companyWithTenant.tenantCompanyId) : null;
     const resolvedTenantCompanyId = companyTenant || options.currentUser?.tenantCompanyId || sellerTenant || null;
 
+    // Preparar dados da oportunidade
+    const resolvedProjectName = normalizeProjectName(
+      projectName,
+      `Projeto ${company.name}`
+    );
+    const resolvedProjectClientType = normalizeProjectClientType(projectClientType);
+    const leadEntryDate = company.leadEntryDate || company.createdAt || new Date();
+
     const opportunity = await prisma.opportunity.create({
       data: {
         title: `Oportunidade - ${resolvedProjectName}`,

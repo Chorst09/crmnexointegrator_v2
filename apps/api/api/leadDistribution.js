@@ -106,9 +106,12 @@ export default async function handler(req) {
       
       return new Response('Action not specified', { status: 400 });
     } catch (error) {
-      console.error('Erro na API de distribuição:', error);
+      console.error('❌ Erro na API de distribuição:', error);
+      console.error('Stack:', error.stack);
+      console.error('Dados da requisição:', { action, companyId, strategy, sellerId });
       return Response.json({ 
-        error: error.message 
+        error: error.message,
+        details: error.stack?.split('\n').slice(0, 3).join(' | ')
       }, { status: 500 });
     }
   }
