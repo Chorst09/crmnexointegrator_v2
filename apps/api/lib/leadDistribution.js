@@ -471,36 +471,33 @@ export async function createOpportunityForLead(
     let assignedSeller = null;
 
     if (sellerId) {
+      // Vendedor escolhido explicitamente
       assignedSeller = await prisma.user.findFirst({
         where: {
-          id: sellerId
+          id: sellerId,
+          accessB2B: true
         },
         select: {
-          id: true,
-          name: true,
-          email: true,
-          regionId: true,
-          quota: true
+          id: true, name: true, email: true, regionId: true, quota: true
+        }
+      });
+      if (!assignedSeller) {
+        throw new Error('Vendedor selecionado não possui acesso B2B');
+      }
+    } else if (options.currentUser?.id) {
+      // Sem vendedor escolhido → usar usuário logado, se for vendedor B2B
+      assignedSeller = await prisma.user.findFirst({
+        where: {
+          id: options.currentUser.id,
+          accessB2B: true
+        },
+        select: {
+          id: true, name: true, email: true, regionId: true, quota: true
         }
       });
     }
 
-    // Se nenhum vendedor foi especificado, priorizar usuário logado se fornecido
-    if (!assignedSeller && options.currentUser?.id) {
-      assignedSeller = await prisma.user.findFirst({
-        where: {
-          id: options.currentUser.id
-        },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          regionId: true,
-          quota: true
-        }
-      });
-    }
-
+    // Se ainda não há vendedor (usuário logado não é vendedor), usar distribuição automática
     if (!assignedSeller) {
       try {
         assignedSeller = await distributeLeadToSeller(companyId, strategy, options);
