@@ -229,6 +229,7 @@ export default async function handler(req) {
       clientType: body.clientType === 'B2G' ? 'B2G' : 'B2B'
     });
     if (!ownershipDecision.permitido) {
+      console.log('❌ Conflito de titularidade:', JSON.stringify(ownershipDecision, null, 2));
       return Response.json(ownershipDecision, { status: 409 });
     }
 
