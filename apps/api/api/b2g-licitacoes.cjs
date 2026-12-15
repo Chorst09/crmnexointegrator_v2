@@ -983,8 +983,8 @@ async function getAlertasSchemaInfo() {
       _alertasSchemaCache = { userCol: '"user_id"', tenantCol: '"tenant_company_id"', idCast: '::uuid' };
       return _alertasSchemaCache;
     }
-    const userCol = colMap.has('user_id') ? '"user_id"' : '"userId"';
-    const tenantCol = colMap.has('tenant_company_id') ? '"tenant_company_id"' : '"tenantCompanyId"';
+    const userCol = colMap.has('user_id') ? '"user_id"' : '"user_id"';
+    const tenantCol = colMap.has('tenant_company_id') ? '"tenant_company_id"' : '"tenant_company_id"';
     const idCast = colMap.get('id') === 'uuid' ? '::uuid' : '::text';
     const modalidadeSelect = colMap.has('modalidade') ? 'modalidade' : 'NULL::text AS modalidade';
     const dataAberturaSelect = colMap.has('data_abertura_inicio')
@@ -995,8 +995,8 @@ async function getAlertasSchemaInfo() {
   } catch (e) {
     console.warn('[alertas] fallback schema info:', e.message);
     return {
-      userCol: '"userId"',
-      tenantCol: '"tenantCompanyId"',
+      userCol: '"user_id"',
+      tenantCol: '"tenant_company_id"',
       idCast: '::uuid',
       modalidadeSelect: 'NULL::text AS modalidade',
       dataAberturaSelect: 'NULL::timestamp AS data_abertura_inicio',
@@ -1012,7 +1012,7 @@ router.get('/alertas', async (req, res) => {
     const { userCol, tenantCol, modalidadeSelect, dataAberturaSelect } = await getAlertasSchemaInfo();
 
     const alertas = await prisma.$queryRawUnsafe(
-      `SELECT id, ${userCol} AS "userId", ${tenantCol} AS "tenantCompanyId",
+      `SELECT id, ${userCol} AS "user_id", ${tenantCol} AS "tenant_company_id",
               termo, uf, ${modalidadeSelect}, ${dataAberturaSelect}, min_valor, ativo, created_at
        FROM alertas_licitacao
        WHERE ativo = true
@@ -1045,7 +1045,7 @@ router.post('/alertas', async (req, res) => {
     const [alerta] = await prisma.$queryRawUnsafe(
       `INSERT INTO alertas_licitacao (id, ${userCol}, ${tenantCol}, termo, uf, min_valor)
        VALUES ($1${idCast}, $2, $3, $4, $5, $6)
-       RETURNING id, ${userCol} AS "userId", ${tenantCol} AS "tenantCompanyId",
+       RETURNING id, ${userCol} AS "user_id", ${tenantCol} AS "tenant_company_id",
                  termo, uf, ${modalidadeSelect}, ${dataAberturaSelect}, min_valor, ativo, created_at`,
       alertaId, userId ? String(userId) : null, tenantId ? String(tenantId) : null, termo.trim(),
       uf || null, parseFloat(min_valor) || 0
@@ -1132,8 +1132,8 @@ router.get('/gerenciadas', async (req, res) => {
     const rows = await prisma.$queryRawUnsafe(
       `SELECT * FROM gerenciadas_licitacao
        WHERE (
-         "userId" = $2
-         OR ("tenantCompanyId" IS NOT NULL AND "tenantCompanyId" = $1)
+         "user_id" = $2
+         OR ("tenant_company_id" IS NOT NULL AND "tenant_company_id" = $1)
        )
        ORDER BY added_at DESC`,
       tenantId, userId
@@ -1189,7 +1189,7 @@ router.post('/gerenciadas', async (req, res) => {
     if (numControle && tenantId) {
       const [existing] = await prisma.$queryRawUnsafe(
         `SELECT id FROM gerenciadas_licitacao
-         WHERE "tenantCompanyId" = $1 AND numero_controle_pncp = $2 LIMIT 1`,
+         WHERE "tenant_company_id" = $1 AND numero_controle_pncp = $2 LIMIT 1`,
         tenantId, numControle
       );
       if (existing) return res.status(409).json({ error: 'Licitação já gerenciada' });
@@ -1211,7 +1211,7 @@ router.post('/gerenciadas', async (req, res) => {
     const rowId = crypto.randomUUID();
     const [row] = await prisma.$queryRawUnsafe(
       `INSERT INTO gerenciadas_licitacao
-         (id, "userId", "tenantCompanyId", numero_controle_pncp, numero_compra,
+         (id, "user_id", "tenant_company_id", numero_controle_pncp, numero_compra,
           orgao, uf, cidade, modalidade, objeto_resumo,
           data_abertura, data_encerramento, valor_estimado, situacao,
           link_sistema_origem, status_fase, payload_completo)
@@ -1259,7 +1259,7 @@ router.put('/gerenciadas/:id', async (req, res) => {
       `UPDATE gerenciadas_licitacao
        SET ${fields.join(', ')}, updated_at = NOW()
        WHERE id::text = $${idx}::text
-         AND ("userId" = $${idx+1} OR "tenantCompanyId" = $${idx+2})
+         AND ("user_id" = $${idx+1} OR "tenant_company_id" = $${idx+2})
        RETURNING *`,
       ...vals
     );
@@ -1280,7 +1280,7 @@ router.delete('/gerenciadas/:id', async (req, res) => {
     await prisma.$executeRawUnsafe(
       `DELETE FROM gerenciadas_licitacao
        WHERE id::text = $1::text
-         AND ("userId" = $2 OR "tenantCompanyId" = $3)`,
+         AND ("user_id" = $2 OR "tenant_company_id" = $3)`,
       req.params.id, userId, tenantId || ''
     );
     res.status(204).send();
@@ -1307,7 +1307,7 @@ router.get('/analytics', async (req, res) => {
          COALESCE(SUM(valor_estimado) FILTER (WHERE status_fase = 'Ganha'), 0) AS valor_ganho
        FROM gerenciadas_licitacao
        WHERE (
-         "userId" = $2 OR ("tenantCompanyId" IS NOT NULL AND "tenantCompanyId" = $1)
+         "user_id" = $2 OR ("tenant_company_id" IS NOT NULL AND "tenant_company_id" = $1)
        )`,
       tenantId, userId
     );
@@ -1317,7 +1317,7 @@ router.get('/analytics', async (req, res) => {
       `SELECT uf, COUNT(*) AS total
        FROM gerenciadas_licitacao
        WHERE (
-         "userId" = $2 OR ("tenantCompanyId" IS NOT NULL AND "tenantCompanyId" = $1)
+         "user_id" = $2 OR ("tenant_company_id" IS NOT NULL AND "tenant_company_id" = $1)
        ) AND uf IS NOT NULL AND uf != ''
        GROUP BY uf ORDER BY total DESC LIMIT 5`,
       tenantId, userId
@@ -1380,7 +1380,7 @@ router.post('/editais-analisados', async (req, res) => {
     const [existing] = await prisma.$queryRawUnsafe(
       `SELECT id FROM editais_analisados 
        WHERE "numeroControlePNCP" = $1 
-         AND ("userId"::text = $2::text OR "tenantCompanyId" = $3)
+         AND ("user_id"::text = $2::text OR "tenant_company_id" = $3)
        LIMIT 1`,
       numeroControlePNCP, userId, tenantId || ''
     );
@@ -1411,7 +1411,7 @@ router.post('/editais-analisados', async (req, res) => {
       const [inserted] = await prisma.$queryRawUnsafe(
         `INSERT INTO editais_analisados (
           id, "numeroControlePNCP", orgao, objeto, valor_estimado, data_abertura, 
-          "analysisData", "userId", "tenantCompanyId", created_at, updated_at
+          "analysisData", "user_id", "tenant_company_id", created_at, updated_at
         ) VALUES ($1, $2, $3, $4, $5, $6::timestamp, $7::jsonb, $8, $9, NOW(), NOW())
         RETURNING *`,
         rowId,
@@ -1447,7 +1447,7 @@ router.get('/editais-analisados', async (req, res) => {
 
     const rows = await prisma.$queryRawUnsafe(
       `SELECT * FROM editais_analisados
-       WHERE ("userId"::text = $1::text OR "tenantCompanyId" = $2)
+       WHERE ("user_id"::text = $1::text OR "tenant_company_id" = $2)
        ORDER BY created_at DESC
        LIMIT 500`,
       userId, tenantId || ''
@@ -1469,7 +1469,7 @@ router.delete('/editais-analisados/:id', async (req, res) => {
     await prisma.$executeRawUnsafe(
       `DELETE FROM editais_analisados
        WHERE id::text = $1::text
-         AND ("userId"::text = $2::text OR "tenantCompanyId" = $3)`,
+         AND ("user_id"::text = $2::text OR "tenant_company_id" = $3)`,
       req.params.id, userId, tenantId || ''
     );
 
@@ -1494,7 +1494,7 @@ router.post([
       const rows = await db.$queryRawUnsafe(
         `SELECT * FROM editais_analisados
          WHERE (id::text = $1::text OR "numeroControlePNCP" = $1)
-           AND ("userId"::text = $2::text OR "tenantCompanyId" = $3)
+           AND ("user_id"::text = $2::text OR "tenant_company_id" = $3)
          LIMIT 1 FOR UPDATE`, req.params.id, userId, tenantId || ''
       );
       const analise = rows[0];
@@ -1634,7 +1634,7 @@ router.post(['/analise-tr/pergunte-edital', '/pergunte-edital'], ...requireAuthe
       const userId = getUserId(req);
       const tenantId = getTenant(req);
       const rows = await prisma.$queryRawUnsafe(
-        `SELECT * FROM editais_analisados WHERE (id::text = $1::text OR "numeroControlePNCP" = $1) AND ("userId"::text = $2::text OR "tenantCompanyId" = $3) LIMIT 1`,
+        `SELECT * FROM editais_analisados WHERE (id::text = $1::text OR "numeroControlePNCP" = $1) AND ("user_id"::text = $2::text OR "tenant_company_id" = $3) LIMIT 1`,
         String(req.body.fichaId), userId, tenantId || ''
       );
       if (rows[0]) ficha = formatFichaResponse(rows[0]);
@@ -1763,8 +1763,8 @@ async function ensureAnalisesTrTable() {
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS analises_tr_salvas (
       id TEXT PRIMARY KEY,
-      "userId" TEXT,
-      "tenantCompanyId" TEXT,
+      "user_id" TEXT,
+      "tenant_company_id" TEXT,
       titulo_objeto TEXT NOT NULL,
       orgao TEXT,
       categoria_tecnologica TEXT,
@@ -1840,7 +1840,7 @@ router.post(['/analise-tr/salvar-analise', '/salvar-analise'], ...requireAuthent
     let savedId = requestedId;
     if (requestedId) {
       const existing = await prisma.$queryRawUnsafe(
-        `SELECT id FROM analises_tr_salvas WHERE id = $1 AND ("userId"::text = $2::text OR "tenantCompanyId" = $3) LIMIT 1`,
+        `SELECT id FROM analises_tr_salvas WHERE id = $1 AND ("user_id"::text = $2::text OR "tenant_company_id" = $3) LIMIT 1`,
         requestedId, userId || '', tenantId || ''
       );
       if (Array.isArray(existing) && existing.length > 0) {
@@ -1879,7 +1879,7 @@ router.post(['/analise-tr/salvar-analise', '/salvar-analise'], ...requireAuthent
       savedId = crypto.randomUUID();
       await prisma.$executeRawUnsafe(
         `INSERT INTO analises_tr_salvas (
-          id, "userId", "tenantCompanyId", titulo_objeto, orgao, categoria_tecnologica,
+          id, "user_id", "tenant_company_id", titulo_objeto, orgao, categoria_tecnologica,
           percentual_atendimento, veredicto, modo_busca_internet, arquivos_tr, arquivos_datasheet,
           observacoes, analise_json, created_at, updated_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13::jsonb, NOW(), NOW())`,
@@ -1918,7 +1918,7 @@ router.get(['/analise-tr/analises-salvas', '/analises-salvas'], ...requireAuthen
     const tenantId = getTenant(req);
     const rows = await prisma.$queryRawUnsafe(
       `SELECT * FROM analises_tr_salvas
-       WHERE ("userId"::text = $1::text OR ($2 <> '' AND "tenantCompanyId" = $2))
+       WHERE ("user_id"::text = $1::text OR ($2 <> '' AND "tenant_company_id" = $2))
        ORDER BY updated_at DESC, created_at DESC`,
       userId ? String(userId) : '',
       tenantId ? String(tenantId) : ''
@@ -1941,7 +1941,7 @@ router.get(['/analise-tr/analises-salvas/:id', '/analises-salvas/:id'], ...requi
     const tenantId = getTenant(req);
     const rows = await prisma.$queryRawUnsafe(
       `SELECT * FROM analises_tr_salvas
-       WHERE id = $1 AND ("userId"::text = $2::text OR ($3 <> '' AND "tenantCompanyId" = $3))
+       WHERE id = $1 AND ("user_id"::text = $2::text OR ($3 <> '' AND "tenant_company_id" = $3))
        LIMIT 1`,
       req.params.id,
       userId ? String(userId) : '',
@@ -1967,7 +1967,7 @@ router.delete(['/analise-tr/analises-salvas/:id', '/analises-salvas/:id'], ...re
     const tenantId = getTenant(req);
     const rows = await prisma.$queryRawUnsafe(
       `SELECT id FROM analises_tr_salvas
-       WHERE id = $1 AND ("userId"::text = $2::text OR ($3 <> '' AND "tenantCompanyId" = $3))
+       WHERE id = $1 AND ("user_id"::text = $2::text OR ($3 <> '' AND "tenant_company_id" = $3))
        LIMIT 1`,
       req.params.id,
       userId ? String(userId) : '',
@@ -2036,7 +2036,7 @@ router.post(['/analise-tr/salvar-ficha', '/salvar-ficha'], ...requireAuthenticat
     try {
       const existingRows = await prisma.$queryRawUnsafe(
         `SELECT id FROM editais_analisados
-         WHERE "numeroControlePNCP" = $1 AND ("userId"::text = $2::text OR "tenantCompanyId" = $3) LIMIT 1`,
+         WHERE "numeroControlePNCP" = $1 AND ("user_id"::text = $2::text OR "tenant_company_id" = $3) LIMIT 1`,
         savePayload.numeroControlePNCP, userId, tenantId || ''
       );
       if (Array.isArray(existingRows) && existingRows.length > 0) {
@@ -2095,7 +2095,7 @@ router.post(['/analise-tr/salvar-ficha', '/salvar-ficha'], ...requireAuthenticat
       const insertResult = await prisma.$queryRawUnsafe(
         `INSERT INTO editais_analisados (
           id, "numeroControlePNCP", orgao, objeto, valor_estimado, data_abertura,
-          "analysisData", "userId", "tenantCompanyId", created_at, updated_at
+          "analysisData", "user_id", "tenant_company_id", created_at, updated_at
         ) VALUES ($1, $2, $3, $4, $5, $6::timestamp, $7::jsonb, $8, $9, NOW(), NOW())
         RETURNING *`,
         rowId,
@@ -2145,7 +2145,7 @@ router.get(['/analise-tr/fichas', '/fichas'], ...requireAuthenticatedRole(USER_A
 
     const rows = await prisma.$queryRawUnsafe(
       `SELECT * FROM editais_analisados
-       WHERE "userId"::text = $1::text OR "tenantCompanyId" = $2
+       WHERE "user_id"::text = $1::text OR "tenant_company_id" = $2
        ORDER BY created_at DESC`,
       userId, tenantId || ''
     );
@@ -2172,7 +2172,7 @@ router.get(['/analise-tr/ficha/:id', '/ficha/:id'], ...requireAuthenticatedRole(
     const rows = await prisma.$queryRawUnsafe(
       `SELECT * FROM editais_analisados
        WHERE "numeroControlePNCP" = $1
-         AND ("userId"::text = $2::text OR "tenantCompanyId" = $3)`,
+         AND ("user_id"::text = $2::text OR "tenant_company_id" = $3)`,
       req.params.id, userId, tenantId || ''
     );
 
@@ -2201,7 +2201,7 @@ router.delete(['/analise-tr/ficha/:id', '/ficha/:id'], ...requireAuthenticatedRo
     const rows = await prisma.$queryRawUnsafe(
       `SELECT id FROM editais_analisados
        WHERE "numeroControlePNCP" = $1
-         AND ("userId"::text = $2::text OR "tenantCompanyId" = $3)`,
+         AND ("user_id"::text = $2::text OR "tenant_company_id" = $3)`,
       req.params.id, userId, tenantId || ''
     );
 
@@ -2438,8 +2438,8 @@ async function ensureDocumentosB2gTable() {
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS documentos_habilitacao_b2g (
       id TEXT PRIMARY KEY,
-      "userId" TEXT,
-      "tenantCompanyId" TEXT,
+      "user_id" TEXT,
+      "tenant_company_id" TEXT,
       nome TEXT NOT NULL,
       categoria TEXT NOT NULL,
       numero_documento TEXT,
@@ -2488,12 +2488,12 @@ router.get('/documentacao', ...requireAuthenticatedRole(USER_ALLOWED_ROLES), asy
     const userId = getUserId(req);
     const tenantId = getTenant(req);
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT id, "userId", "tenantCompanyId", nome, categoria, numero_documento, orgao_emissor,
+      `SELECT id, "user_id", "tenant_company_id", nome, categoria, numero_documento, orgao_emissor,
               data_emissao, data_validade, sem_validade, arquivo_nome, arquivo_mime, arquivo_tamanho,
               (arquivo_base64 IS NOT NULL AND arquivo_base64 <> '') AS has_file,
               observacoes, created_at, updated_at
        FROM documentos_habilitacao_b2g
-       WHERE ("userId"::text = $1::text OR ($2 <> '' AND "tenantCompanyId" = $2))
+       WHERE ("user_id"::text = $1::text OR ($2 <> '' AND "tenant_company_id" = $2))
        ORDER BY sem_validade ASC, NULLIF(data_validade, '') ASC NULLS LAST, created_at DESC`,
       userId ? String(userId) : '',
       tenantId ? String(tenantId) : ''
@@ -2516,7 +2516,7 @@ router.get('/documentacao/:id/arquivo', ...requireAuthenticatedRole(USER_ALLOWED
     const rows = await prisma.$queryRawUnsafe(
       `SELECT arquivo_nome, arquivo_mime, arquivo_base64
        FROM documentos_habilitacao_b2g
-       WHERE id = $1 AND ("userId"::text = $2::text OR ($3 <> '' AND "tenantCompanyId" = $3))
+       WHERE id = $1 AND ("user_id"::text = $2::text OR ($3 <> '' AND "tenant_company_id" = $3))
        LIMIT 1`,
       req.params.id,
       userId ? String(userId) : '',
@@ -2559,7 +2559,7 @@ router.post('/documentacao', ...requireAuthenticatedRole(USER_ALLOWED_ROLES), as
     const id = crypto.randomUUID();
     await prisma.$executeRawUnsafe(
       `INSERT INTO documentos_habilitacao_b2g (
-        id, "userId", "tenantCompanyId", nome, categoria, numero_documento, orgao_emissor,
+        id, "user_id", "tenant_company_id", nome, categoria, numero_documento, orgao_emissor,
         data_emissao, data_validade, sem_validade, arquivo_nome, arquivo_mime, arquivo_tamanho,
         arquivo_base64, observacoes, created_at, updated_at
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())`,
@@ -2581,7 +2581,7 @@ router.post('/documentacao', ...requireAuthenticatedRole(USER_ALLOWED_ROLES), as
     );
 
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT id, "userId", "tenantCompanyId", nome, categoria, numero_documento, orgao_emissor,
+      `SELECT id, "user_id", "tenant_company_id", nome, categoria, numero_documento, orgao_emissor,
               data_emissao, data_validade, sem_validade, arquivo_nome, arquivo_mime, arquivo_tamanho,
               (arquivo_base64 IS NOT NULL AND arquivo_base64 <> '') AS has_file,
               observacoes, created_at, updated_at
@@ -2602,7 +2602,7 @@ router.put('/documentacao/:id', ...requireAuthenticatedRole(USER_ALLOWED_ROLES),
     const tenantId = getTenant(req);
     const existing = await prisma.$queryRawUnsafe(
       `SELECT id FROM documentos_habilitacao_b2g
-       WHERE id = $1 AND ("userId"::text = $2::text OR ($3 <> '' AND "tenantCompanyId" = $3))
+       WHERE id = $1 AND ("user_id"::text = $2::text OR ($3 <> '' AND "tenant_company_id" = $3))
        LIMIT 1`,
       req.params.id,
       userId ? String(userId) : '',
@@ -2656,7 +2656,7 @@ router.put('/documentacao/:id', ...requireAuthenticatedRole(USER_ALLOWED_ROLES),
     );
 
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT id, "userId", "tenantCompanyId", nome, categoria, numero_documento, orgao_emissor,
+      `SELECT id, "user_id", "tenant_company_id", nome, categoria, numero_documento, orgao_emissor,
               data_emissao, data_validade, sem_validade, arquivo_nome, arquivo_mime, arquivo_tamanho,
               (arquivo_base64 IS NOT NULL AND arquivo_base64 <> '') AS has_file,
               observacoes, created_at, updated_at
@@ -2677,7 +2677,7 @@ router.delete('/documentacao/:id', ...requireAuthenticatedRole(USER_ALLOWED_ROLE
     const tenantId = getTenant(req);
     const existing = await prisma.$queryRawUnsafe(
       `SELECT id FROM documentos_habilitacao_b2g
-       WHERE id = $1 AND ("userId"::text = $2::text OR ($3 <> '' AND "tenantCompanyId" = $3))
+       WHERE id = $1 AND ("user_id"::text = $2::text OR ($3 <> '' AND "tenant_company_id" = $3))
        LIMIT 1`,
       req.params.id,
       userId ? String(userId) : '',
