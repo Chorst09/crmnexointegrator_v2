@@ -394,11 +394,19 @@ export async function createOpportunityForLead(
       throw new Error('Empresa não encontrada');
     }
 
+    // Corrige registros legados sem tenant usando o tenant da empresa ou do usuário autenticado.
+    const targetTenantCompanyId = company.tenantCompanyId || options.currentUser?.tenantCompanyId || null;
+
     // Verificar se já existe oportunidade ativa para esta empresa
     const existingOpportunity = await prisma.opportunity.findFirst({
       where: {
         companyId,
-        ...(company.tenantCompanyId ? { tenantCompanyId: company.tenantCompanyId } : {}),
+        ...(targetTenantCompanyId ? {
+          OR: [
+            { tenantCompanyId: targetTenantCompanyId },
+            { tenantCompanyId: null }
+          ]
+        } : {}),
         stage: {
           notIn: ['WON', 'LOST']
         }
@@ -413,6 +421,17 @@ export async function createOpportunityForLead(
     if (existingOpportunity) {
       const requestedOwnerId = sellerId || options.currentUser?.userId || options.currentUser?.id;
       const ownershipChanged = requestedOwnerId && requestedOwnerId !== existingOpportunity.ownerId;
+      const tenantChanged = targetTenantCompanyId && targetTenantCompanyId !== existingOpportunity.tenantCompanyId;
+      const updatePendingActivities = async () => {
+        if (!ownershipChanged && !tenantChanged) return;
+        await prisma.activity.updateMany({
+          where: { opportunityId: existingOpportunity.id, status: 'PENDING' },
+          data: {
+            ...(ownershipChanged ? { assignedToId: requestedOwnerId } : {}),
+            ...(tenantChanged ? { tenantCompanyId: targetTenantCompanyId } : {})
+          }
+        });
+      };
 
       // Se a oportunidade ainda está em LEAD, avança para QUALIFICATION
       if (existingOpportunity.stage === 'LEAD') {
@@ -420,18 +439,14 @@ export async function createOpportunityForLead(
           where: { id: existingOpportunity.id },
           data: {
             stage: 'QUALIFICATION',
-            ...(ownershipChanged ? { ownerId: requestedOwnerId } : {})
+            ...(ownershipChanged ? { ownerId: requestedOwnerId } : {}),
+            ...(tenantChanged ? { tenantCompanyId: targetTenantCompanyId } : {})
           },
           include: {
             owner: { select: { id: true, name: true, email: true, regionId: true, quota: true } }
           }
         });
-        if (ownershipChanged) {
-          await prisma.activity.updateMany({
-            where: { opportunityId: existingOpportunity.id, status: 'PENDING' },
-            data: { assignedToId: requestedOwnerId }
-          });
-        }
+        await updatePendingActivities();
         const syncResult = await syncCompanyStatusWithOpportunityPipeline(companyId);
         return {
           opportunity: updatedOpportunity,
@@ -442,21 +457,19 @@ export async function createOpportunityForLead(
         };
       }
       // Já está em estágio avançado
-      const opportunity = ownershipChanged
+      const opportunity = ownershipChanged || tenantChanged
         ? await prisma.opportunity.update({
             where: { id: existingOpportunity.id },
-            data: { ownerId: requestedOwnerId },
+            data: {
+              ...(ownershipChanged ? { ownerId: requestedOwnerId } : {}),
+              ...(tenantChanged ? { tenantCompanyId: targetTenantCompanyId } : {})
+            },
             include: {
               owner: { select: { id: true, name: true, email: true, regionId: true, quota: true } }
             }
           })
         : existingOpportunity;
-      if (ownershipChanged) {
-        await prisma.activity.updateMany({
-          where: { opportunityId: existingOpportunity.id, status: 'PENDING' },
-          data: { assignedToId: requestedOwnerId }
-        });
-      }
+      await updatePendingActivities();
       const syncResult = await syncCompanyStatusWithOpportunityPipeline(companyId);
       return {
         opportunity,
@@ -533,7 +546,7 @@ export async function createOpportunityForLead(
       select: { tenantCompanyId: true }
     });
     const companyTenant = companyWithTenant?.tenantCompanyId ? String(companyWithTenant.tenantCompanyId) : null;
-    const resolvedTenantCompanyId = sellerTenant || companyTenant || null;
+    const resolvedTenantCompanyId = companyTenant || options.currentUser?.tenantCompanyId || sellerTenant || null;
 
     const opportunity = await prisma.opportunity.create({
       data: {
@@ -558,20 +571,26 @@ export async function createOpportunityForLead(
       }
     });
 
-    // Criar atividade de follow-up automática
-    await prisma.activity.create({
-      data: {
-        type: 'FOLLOW_UP',
-        subject: `Contatar novo lead: ${company.name}`,
-        description: `Lead distribuído automaticamente. Fazer contato inicial com ${company.name}.`,
-        status: 'PENDING',
-        priority: company.leadScore >= 70 ? 'HIGH' : company.leadScore >= 40 ? 'MEDIUM' : 'LOW',
-        dueDate: new Date(Date.now() + 24 * 60 * 60 * 1000), // 24 horas
-        companyId,
-        opportunityId: opportunity.id,
-        assignedToId: assignedSeller.id
-      }
-    });
+    // Criar atividade de follow-up automática (opcional)
+    try {
+      await prisma.activity.create({
+        data: {
+          type: 'FOLLOW_UP',
+          subject: `Contatar novo lead: ${company.name}`,
+          description: `Lead distribuído automaticamente. Fazer contato inicial com ${company.name}.`,
+          status: 'PENDING',
+          priority: company.leadScore >= 70 ? 'HIGH' : company.leadScore >= 40 ? 'MEDIUM' : 'LOW',
+          dueDate: new Date(Date.now() + 24 * 60 * 60 * 1000), // 24 horas
+          companyId,
+          opportunityId: opportunity.id,
+          assignedToId: assignedSeller.id,
+          tenantCompanyId: resolvedTenantCompanyId
+        }
+      });
+    } catch (activityError) {
+      console.warn('⚠️ Não foi possível criar atividade de follow-up:', activityError.message);
+      // Não falha o processo principal
+    }
 
     const syncResult = await syncCompanyStatusWithOpportunityPipeline(companyId);
 
