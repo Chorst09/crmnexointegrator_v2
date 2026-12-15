@@ -398,6 +398,7 @@ export async function createOpportunityForLead(
     const existingOpportunity = await prisma.opportunity.findFirst({
       where: {
         companyId,
+        ...(company.tenantCompanyId ? { tenantCompanyId: company.tenantCompanyId } : {}),
         stage: {
           notIn: ['WON', 'LOST']
         }
@@ -410,15 +411,27 @@ export async function createOpportunityForLead(
     });
 
     if (existingOpportunity) {
+      const requestedOwnerId = sellerId || options.currentUser?.userId || options.currentUser?.id;
+      const ownershipChanged = requestedOwnerId && requestedOwnerId !== existingOpportunity.ownerId;
+
       // Se a oportunidade ainda está em LEAD, avança para QUALIFICATION
       if (existingOpportunity.stage === 'LEAD') {
         const updatedOpportunity = await prisma.opportunity.update({
           where: { id: existingOpportunity.id },
-          data: { stage: 'QUALIFICATION' },
+          data: {
+            stage: 'QUALIFICATION',
+            ...(ownershipChanged ? { ownerId: requestedOwnerId } : {})
+          },
           include: {
             owner: { select: { id: true, name: true, email: true, regionId: true, quota: true } }
           }
         });
+        if (ownershipChanged) {
+          await prisma.activity.updateMany({
+            where: { opportunityId: existingOpportunity.id, status: 'PENDING' },
+            data: { assignedToId: requestedOwnerId }
+          });
+        }
         const syncResult = await syncCompanyStatusWithOpportunityPipeline(companyId);
         return {
           opportunity: updatedOpportunity,
@@ -429,10 +442,25 @@ export async function createOpportunityForLead(
         };
       }
       // Já está em estágio avançado
+      const opportunity = ownershipChanged
+        ? await prisma.opportunity.update({
+            where: { id: existingOpportunity.id },
+            data: { ownerId: requestedOwnerId },
+            include: {
+              owner: { select: { id: true, name: true, email: true, regionId: true, quota: true } }
+            }
+          })
+        : existingOpportunity;
+      if (ownershipChanged) {
+        await prisma.activity.updateMany({
+          where: { opportunityId: existingOpportunity.id, status: 'PENDING' },
+          data: { assignedToId: requestedOwnerId }
+        });
+      }
       const syncResult = await syncCompanyStatusWithOpportunityPipeline(companyId);
       return {
-        opportunity: existingOpportunity,
-        assignedSeller: existingOpportunity.owner,
+        opportunity,
+        assignedSeller: opportunity.owner,
         companyStatus: syncResult?.status || company.status,
         convertedToOpportunity: true,
         message: 'Lead já convertido em oportunidade'
