@@ -53,12 +53,10 @@ router.get('/', authenticateToken, async (req, res) => {
     const [workflows, total] = await Promise.all([
       workflowDelegate.findMany({
         where,
-        include: {
-          _count: {
-            select: { executions: true }
-          }
-        },
-        orderBy: { createdAt: 'desc' },
+        ...(workflowDelegate?.fields?.executions
+          ? { include: { _count: { select: { executions: true } } } }
+          : {}),
+        ...(workflowDelegate?.fields?.createdAt ? { orderBy: { createdAt: 'desc' } } : {}),
         skip,
         take: parseInt(limit)
       }),
@@ -83,23 +81,39 @@ router.get('/', authenticateToken, async (req, res) => {
 // Criar workflow
 router.post('/', authenticateToken, requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
-    const { name, description, trigger, conditions, actions } = req.body;
+    const { name, description, trigger, conditions, actions, type } = req.body;
 
     if (!name || !trigger || !conditions || !actions) {
-      return res.status(400).json({ 
-        error: 'Nome, trigger, condições e ações são obrigatórios' 
+      return res.status(400).json({
+        error: 'Nome, trigger, condições e ações são obrigatórios'
       });
     }
 
-    const workflow = await prisma.workflow.create({
-      data: {
-        name,
-        description,
-        trigger,
-        conditions,
-        actions
-      }
-    });
+    const workflowDelegate = getWorkflowDelegate();
+    if (!workflowDelegate) {
+      return res.status(501).json({ error: 'Workflows não configurados nesta base.' });
+    }
+
+    // Mapear para o modelo existente (AdvancedWorkflow): campo booleano isActive
+    // e enum type, com fallbacks seguros para drift de schema.
+    const allowedTypes = workflowDelegate?.fields?.type
+      ? (workflowDelegate.fields.type.enumValues || [])
+      : [];
+    const safeType = allowedTypes.includes(type) ? type : allowedTypes[0] || undefined;
+
+    const data = prisma.workflow
+      ? { name, description, trigger, conditions, actions, active: true }
+      : {
+          name,
+          description,
+          ...(safeType ? { type: safeType } : {}),
+          trigger,
+          conditions,
+          actions,
+          isActive: true
+        };
+
+    const workflow = await workflowDelegate.create({ data });
 
     res.status(201).json(workflow);
   } catch (error) {
@@ -114,7 +128,12 @@ router.post('/:id/execute', authenticateToken, async (req, res) => {
     const { id } = req.params;
     const { triggerData } = req.body;
 
-    const workflow = await prisma.workflow.findUnique({
+    const workflowDelegate = getWorkflowDelegate();
+    if (!workflowDelegate) {
+      return res.status(501).json({ error: 'Workflows não configurados nesta base.' });
+    }
+
+    const workflow = await workflowDelegate.findUnique({
       where: { id }
     });
 
@@ -122,11 +141,12 @@ router.post('/:id/execute', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'Workflow não encontrado' });
     }
 
-    if (!workflow.active) {
+    const isActive = prisma.workflow ? workflow.active : workflow.isActive;
+    if (!isActive) {
       return res.status(400).json({ error: 'Workflow está inativo' });
     }
 
-    // Criar execução
+    // Criar execução (status e triggerData obrigatórios no schema)
     const execution = await prisma.workflowExecution.create({
       data: {
         workflowId: id,
@@ -139,23 +159,25 @@ router.post('/:id/execute', authenticateToken, async (req, res) => {
       // Executar ações do workflow
       const result = await executeWorkflowActions(workflow, triggerData || {});
 
-      // Atualizar execução como concluída
+      // Atualizar execução como concluída (campo Json é "results", não "result")
       await prisma.workflowExecution.update({
         where: { id: execution.id },
         data: {
           status: 'COMPLETED',
-          result
+          results: result,
+          completedAt: new Date()
         }
       });
 
-      res.json({ execution: { ...execution, status: 'COMPLETED', result } });
+      res.json({ execution: { ...execution, status: 'COMPLETED', results: result } });
     } catch (error) {
       // Atualizar execução como falha
       await prisma.workflowExecution.update({
         where: { id: execution.id },
         data: {
           status: 'FAILED',
-          error: error.message
+          error: error.message,
+          completedAt: new Date()
         }
       });
 
@@ -220,12 +242,17 @@ router.post('/automation-rules', authenticateToken, requireRole(['ADMIN', 'MANAG
     const { name, description, type, conditions, actions, active } = req.body;
 
     if (!name || !type || !conditions || !actions) {
-      return res.status(400).json({ 
-        error: 'Nome, tipo, condições e ações são obrigatórios' 
+      return res.status(400).json({
+        error: 'Nome, tipo, condições e ações são obrigatórios'
       });
     }
 
-    const rule = await prisma.automationRule.create({
+    const automationRuleDelegate = getAutomationRuleDelegate();
+    if (!automationRuleDelegate) {
+      return res.status(501).json({ error: 'Regras de automação não configuradas nesta base.' });
+    }
+
+    const rule = await automationRuleDelegate.create({
       data: {
         name,
         description,
@@ -255,7 +282,12 @@ router.put('/automation-rules/:id', authenticateToken, requireRole(['ADMIN', 'MA
       });
     }
 
-    const rule = await prisma.automationRule.update({
+    const automationRuleDelegate = getAutomationRuleDelegate();
+    if (!automationRuleDelegate) {
+      return res.status(501).json({ error: 'Regras de automação não configuradas nesta base.' });
+    }
+
+    const rule = await automationRuleDelegate.update({
       where: { id },
       data: {
         name,
@@ -277,7 +309,12 @@ router.put('/automation-rules/:id', authenticateToken, requireRole(['ADMIN', 'MA
 // Executar automações pendentes
 router.post('/automation-rules/execute-pending', authenticateToken, requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
-    const rules = await prisma.automationRule.findMany({
+    const automationRuleDelegate = getAutomationRuleDelegate();
+    if (!automationRuleDelegate) {
+      return res.status(501).json({ error: 'Regras de automação não configuradas nesta base.' });
+    }
+
+    const rules = await automationRuleDelegate.findMany({
       where: { active: true }
     });
 
@@ -294,7 +331,7 @@ router.post('/automation-rules/execute-pending', authenticateToken, requireRole(
         });
 
         // Atualizar última execução
-        await prisma.automationRule.update({
+        await automationRuleDelegate.update({
           where: { id: rule.id },
           data: { lastRun: new Date() }
         });
@@ -321,8 +358,13 @@ router.post('/automation-rules/execute-pending', authenticateToken, requireRole(
 // Executar regra de automação individual
 router.post('/automation-rules/:id/execute', authenticateToken, requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
+    const automationRuleDelegate = getAutomationRuleDelegate();
+    if (!automationRuleDelegate) {
+      return res.status(501).json({ error: 'Regras de automação não configuradas nesta base.' });
+    }
+
     const { id } = req.params;
-    const rule = await prisma.automationRule.findUnique({ where: { id } });
+    const rule = await automationRuleDelegate.findUnique({ where: { id } });
 
     if (!rule) {
       return res.status(404).json({ error: 'Regra não encontrada' });
@@ -330,7 +372,7 @@ router.post('/automation-rules/:id/execute', authenticateToken, requireRole(['AD
 
     const result = await executeAutomationRule(rule);
 
-    await prisma.automationRule.update({
+    await automationRuleDelegate.update({
       where: { id },
       data: { lastRun: new Date() }
     });
@@ -372,7 +414,7 @@ router.get('/notifications', authenticateToken, async (req, res) => {
         where,
         include: {
           recipient: {
-            select: { id: true, name: true, email: true }
+            select: { id: true, name: true }
           }
         },
         orderBy: { createdAt: 'desc' },
@@ -400,14 +442,20 @@ router.get('/notifications', authenticateToken, async (req, res) => {
 // Criar notificação
 router.post('/notifications', authenticateToken, async (req, res) => {
   try {
-    const { type, title, message, channel, recipientId, metadata } = req.body;
+    const { type, title, message, channel, recipientId } = req.body;
 
     if (!type || !title || !message || !channel) {
-      return res.status(400).json({ 
-        error: 'Tipo, título, mensagem e canal são obrigatórios' 
+      return res.status(400).json({
+        error: 'Tipo, título, mensagem e canal são obrigatórios'
       });
     }
 
+    // recipientId é obrigatório no schema (relação com User)
+    if (!recipientId) {
+      return res.status(400).json({ error: 'Destinatário (recipientId) é obrigatório' });
+    }
+
+    // Schema não possui campo metadata; status é enum obrigatório sem default
     const notification = await prisma.notification.create({
       data: {
         type,
@@ -415,11 +463,11 @@ router.post('/notifications', authenticateToken, async (req, res) => {
         message,
         channel,
         recipientId,
-        metadata: metadata || {}
+        status: 'PENDING'
       },
       include: {
         recipient: {
-          select: { id: true, name: true, email: true }
+          select: { id: true, name: true }
         }
       }
     });
@@ -475,8 +523,13 @@ router.put('/notifications/:id/read', authenticateToken, async (req, res) => {
 
 async function executeWorkflowActions(workflow, triggerData) {
   const results = [];
-  
-  for (const action of workflow.actions) {
+
+  // actions é um campo Json: pode vir como objeto em vez de array
+  const actions = Array.isArray(workflow.actions)
+    ? workflow.actions
+    : [];
+
+  for (const action of actions) {
     try {
       let result;
       
@@ -582,54 +635,68 @@ async function createAutomaticTask(params, triggerData) {
 async function sendEmailNotification(params, triggerData) {
   // Simular envio de email
   console.log('📧 Enviando email:', params);
-  
+
+  const recipientId = params.recipientId || triggerData.userId;
+  if (!recipientId) {
+    return { skippedPersistence: true, reason: 'Nenhum destinatário informado' };
+  }
+
   await prisma.notification.create({
     data: {
       type: 'SYSTEM',
-      title: params.subject,
-      message: params.body,
+      title: params.subject || 'Notificação por email',
+      message: params.body || '',
       channel: 'EMAIL',
-      recipientId: params.recipientId || triggerData.userId,
-      metadata: {
-        email: params.email,
-        subject: params.subject
-      }
+      recipientId,
+      status: 'PENDING'
     }
   });
-  
+
   return { sent: true, email: params.email };
 }
 
 async function sendWhatsAppNotification(params, triggerData) {
   // Simular envio de WhatsApp
   console.log('📱 Enviando WhatsApp:', params);
-  
+
+  const recipientId = params.recipientId || triggerData.userId;
+  if (!recipientId) {
+    return { skippedPersistence: true, reason: 'Nenhum destinatário informado' };
+  }
+
   await prisma.notification.create({
     data: {
       type: 'SYSTEM',
-      title: 'WhatsApp Message',
-      message: params.message,
+      title: params.title || 'WhatsApp Message',
+      message: params.message || '',
       channel: 'WHATSAPP',
-      recipientId: params.recipientId || triggerData.userId,
-      metadata: {
-        phone: params.phone
-      }
+      recipientId,
+      status: 'PENDING'
     }
   });
-  
+
   return { sent: true, phone: params.phone };
 }
 
 async function distributeLeadAutomatically(params, triggerData) {
-  // Implementar distribuição automática de leads
-  const { leadDistribution } = require('../lib/leadDistribution');
-  
-  if (triggerData.companyId) {
-    const result = await leadDistribution.distributeCompanyLead(triggerData.companyId);
-    return result;
+  // leadDistribution.js é ESM ("type": "module"): usar import dinâmico
+  if (!triggerData.companyId) {
+    return { error: 'Company ID not provided' };
   }
-  
-  return { error: 'Company ID not provided' };
+
+  try {
+    const leadDistribution = await import('../lib/leadDistribution.js');
+    if (typeof leadDistribution.createOpportunityForLead === 'function') {
+      const result = await leadDistribution.createOpportunityForLead(triggerData.companyId);
+      return result;
+    }
+    if (typeof leadDistribution.distributeScoreBased === 'function') {
+      return await leadDistribution.distributeScoreBased(triggerData.companyId);
+    }
+    return { error: 'Distribuição de leads indisponível' };
+  } catch (error) {
+    return { error: `Falha na distribuição automática: ${error.message}` };
+  }
 }
 
 async function createFollowUpActivity(params, triggerData) {

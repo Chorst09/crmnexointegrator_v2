@@ -4,6 +4,7 @@ import { buildMarketDashboardOverview } from '../lib/marketDashboardOverview.mjs
 import { prisma } from '../lib/prisma.js';
 import { buildB2BDashboardAnalytics } from '../lib/b2bDashboardAnalytics.js';
 import { getTenantCompanyId } from '../lib/tenantScope.js';
+import { generateDataQualityReport } from '../lib/dataQualityValidator.js';
 
 // Roles que podem ver dados de toda a equipe no dashboard B2B
 const canSeeAllOpportunitiesDash = (user = {}) =>
@@ -723,6 +724,21 @@ if (type === 'b2b') {
             conversionBySource
           }
         });
+      }
+
+      // Dashboard de Qualidade de Dados (M05)
+      if (type === 'data-quality') {
+        try {
+          const tenantCompanyId = getTenantCompanyId(req.user);
+          const report = await generateDataQualityReport(prisma, tenantCompanyId);
+          return Response.json(report);
+        } catch (error) {
+          console.error('Erro ao gerar relatório de qualidade:', error);
+          return Response.json({
+            error: 'Erro ao gerar relatório de qualidade de dados',
+            details: error.message
+          }, { status: 500 });
+        }
       }
 
       return Response.json({ error: 'Invalid dashboard type' }, { status: 400 });

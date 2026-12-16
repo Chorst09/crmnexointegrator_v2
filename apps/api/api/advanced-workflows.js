@@ -42,7 +42,7 @@ export default async function handler(req) {
           take: 5,
           include: {
             triggeredBy: {
-              select: { id: true, name: true, email: true }
+              select: { id: true, name: true }
             }
           }
         },
@@ -144,7 +144,9 @@ export async function executeWorkflow(workflowId, triggerData, userId) {
   try {
     // Executar ações
     const results = [];
-    for (const action of workflow.actions) {
+    // actions é Json: garantir que seja um array antes de iterar
+    const actions = Array.isArray(workflow.actions) ? workflow.actions : [];
+    for (const action of actions) {
       const result = await executeAction(action, triggerData, execution.id);
       results.push(result);
     }
@@ -308,13 +310,21 @@ async function sendEmail(params, data) {
 }
 
 async function sendNotification(params, data) {
+  const recipientId = params.recipientId || data.ownerId;
+  if (!recipientId) {
+    return {
+      success: true,
+      skippedPersistence: true,
+      reason: 'Nenhum destinatário informado para a notificação'
+    };
+  }
   const notification = await prisma.notification.create({
     data: {
       type: params.type || 'WORKFLOW',
-      title: replaceVariables(params.title, data),
-      message: replaceVariables(params.message, data),
+      title: replaceVariables(params.title, data) || 'Notificação de workflow',
+      message: replaceVariables(params.message, data) || '',
       channel: params.channel || 'IN_APP',
-      recipientId: params.recipientId || data.ownerId,
+      recipientId,
       status: 'SENT',
       sentAt: new Date()
     }

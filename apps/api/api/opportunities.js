@@ -421,6 +421,23 @@ export default async function handler(req) {
       .filter((item) => isOpportunityInClientType(item, clientType))
       .filter((item) => canAccessClientType(req.user, item.clientType));
 
+    // Paginação opcional (M07): mantém resposta em array quando não solicitada
+    const pageParam = req.query?.page;
+    if (pageParam !== undefined) {
+      const page = Math.max(1, parseInt(pageParam, 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(req.query?.limit, 10) || 20));
+      const start = (page - 1) * limit;
+      return Response.json({
+        data: filtered.slice(start, start + limit),
+        pagination: {
+          page,
+          limit,
+          total: filtered.length,
+          pages: Math.ceil(filtered.length / limit)
+        }
+      });
+    }
+
     return Response.json(filtered);
   }
 

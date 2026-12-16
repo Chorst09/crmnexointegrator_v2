@@ -74,6 +74,46 @@ const normalizeModuleAccess = (body = {}, fallback = {}) => {
   };
 };
 
+/**
+ * Sanitiza dados sensíveis de um objeto owner
+ * Remove informações de contato e mantém apenas identificação básica
+ */
+const sanitizeOwner = (owner) => {
+  if (!owner || typeof owner !== 'object') return owner;
+  return {
+    id: owner.id,
+    name: owner.name
+  };
+};
+
+/**
+ * Sanitiza dados sensíveis de uma empresa antes de enviar ao cliente
+ * Remove informações sensíveis mantendo apenas dados necessários para UI
+ */
+const sanitizeCompanyResponse = (company) => {
+  if (!company || typeof company !== 'object') return company;
+  
+  const sanitized = { ...company };
+  
+  // Sanitizar owners nas oportunidades
+  if (Array.isArray(sanitized.opportunities)) {
+    sanitized.opportunities = sanitized.opportunities.map(opp => ({
+      ...opp,
+      owner: sanitizeOwner(opp.owner)
+    }));
+  }
+  
+  // Sanitizar assignedTo nas atividades
+  if (Array.isArray(sanitized.activities)) {
+    sanitized.activities = sanitized.activities.map(activity => ({
+      ...activity,
+      assignedTo: sanitizeOwner(activity.assignedTo)
+    }));
+  }
+  
+  return sanitized;
+};
+
 const isSchemaDriftError = (error) => {
   return error?.code === 'P2021' || error?.code === 'P2022';
 };
@@ -135,7 +175,7 @@ export default async function handler(req) {
       }
 
       if (!await canViewCompany(prisma, req.user, company.id)) return new Response('Acesso negado', { status: 403 });
-      return Response.json(company);
+      return Response.json(sanitizeCompanyResponse(company));
     }
 
     // Listagem de empresas
@@ -174,7 +214,7 @@ export default async function handler(req) {
 
     const normalizedCompanies = companies.map((c) => {
       if (!c || typeof c !== 'object') return c;
-      return {
+      const normalized = {
         ...c,
         id: c.id ?? c.ID,
         name: c.name ?? c.NAME ?? 'Empresa Sem Nome',
@@ -202,7 +242,25 @@ export default async function handler(req) {
         contacts: c.contacts ?? c.CONTACTS ?? [],
         opportunities: c.opportunities ?? c.OPPORTUNITIES ?? []
       };
+      return sanitizeCompanyResponse(normalized);
     });
+
+    // Paginação opcional (M07): mantém resposta em array quando não solicitada
+    const pageParam = req.query?.page;
+    if (pageParam !== undefined) {
+      const page = Math.max(1, parseInt(pageParam, 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(req.query?.limit, 10) || 20));
+      const start = (page - 1) * limit;
+      return Response.json({
+        data: normalizedCompanies.slice(start, start + limit),
+        pagination: {
+          page,
+          limit,
+          total: normalizedCompanies.length,
+          pages: Math.ceil(normalizedCompanies.length / limit)
+        }
+      });
+    }
 
     return Response.json(normalizedCompanies);
   }
@@ -229,7 +287,7 @@ export default async function handler(req) {
       clientType: body.clientType === 'B2G' ? 'B2G' : 'B2B'
     });
     if (!ownershipDecision.permitido) {
-      console.log('❌ Conflito de titularidade:', JSON.stringify(ownershipDecision, null, 2));
+      console.log('❌ [409] Conflito de titularidade:', JSON.stringify(ownershipDecision, null, 2));
       return Response.json(ownershipDecision, { status: 409 });
     }
 
@@ -380,7 +438,7 @@ export default async function handler(req) {
       console.error('Erro ao recalcular lead score:', error);
     }
     
-    return Response.json(company);
+    return Response.json(sanitizeCompanyResponse(company));
   }
 
   if (req.method === 'DELETE') {

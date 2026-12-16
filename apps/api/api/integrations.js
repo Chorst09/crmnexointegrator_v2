@@ -2,6 +2,40 @@ import { prisma } from '../lib/prisma.js';
 
 const getPathname = (req) => new URL(req.url || '/', 'http://localhost').pathname;
 
+/**
+ * Sanitiza configurações de integração removendo credenciais sensíveis
+ * Mantém apenas status e metadados necessários para UI
+ */
+const sanitizeIntegrationConfig = (integration) => {
+  if (!integration || typeof integration !== 'object') return integration;
+  
+  const sanitized = {
+    id: integration.id,
+    name: integration.name,
+    type: integration.type,
+    isActive: integration.isActive,
+    lastSync: integration.lastSync,
+    createdAt: integration.createdAt,
+    updatedAt: integration.updatedAt
+  };
+  
+  // Incluir apenas status da configuração, não as credenciais
+  if (integration.config) {
+    sanitized.config = {
+      status: integration.config.status || 'pending',
+      platformId: integration.config.platformId,
+      hasCredentials: Boolean(integration.config.credentials && Object.keys(integration.config.credentials).length > 0)
+    };
+  }
+  
+  // Incluir logs de sync se existirem
+  if (integration.syncLogs) {
+    sanitized.syncLogs = integration.syncLogs;
+  }
+  
+  return sanitized;
+};
+
 const serializeCrmConfig = (integration) => ({
   ...(integration.config?.credentials || {}),
   platformId: integration.config?.platformId,
@@ -21,7 +55,20 @@ const findCrmIntegration = (platformId) => prisma.integration.findFirst({
 
 export default async function handler(req) {
   const pathname = getPathname(req);
-  const crmConfigMatch = pathname.match(/\/crm-configs\/([^/]+)(?:\/test)?\/?$/);
+  const crmConfigMatchValue = pathname.match(/\/crm-configs\/([^/]+)(?:\/test)?\/?$/);
+
+  // M02/M03: integrações são globais (sem coluna tenant) e podem conter segredos.
+  // Restringir gestão a usuários administrativos.
+  const requesterRole = String(req.user?.actualRole || req.user?.role || '').trim().toUpperCase();
+  const isAdminLike = ['MASTER', 'ADMIN'].includes(requesterRole);
+  const isReadConfigRoute =
+    (req.method === 'GET' && /\/crm-configs\/?$/.test(pathname)) ||
+    (req.method === 'PUT' && Boolean(crmConfigMatchValue)) ||
+    (req.method === 'POST' && /\/crm-configs\/[^/]+\/test\/?$/.test(pathname));
+
+  if (!isAdminLike && !isReadConfigRoute) {
+    return Response.json({ error: 'Acesso restrito a administradores' }, { status: 403 });
+  }
 
   if (req.method === 'GET' && /\/crm-configs\/?$/.test(pathname)) {
     const integrations = await prisma.integration.findMany({
@@ -38,8 +85,8 @@ export default async function handler(req) {
     return Response.json(configs);
   }
 
-  if (req.method === 'PUT' && crmConfigMatch) {
-    const platformId = decodeURIComponent(crmConfigMatch[1]);
+  if (req.method === 'PUT' && crmConfigMatchValue) {
+    const platformId = decodeURIComponent(crmConfigMatchValue[1]);
     const body = await req.json();
     const credentials = body.config || {};
     const status = body.status || 'pending';
@@ -63,8 +110,8 @@ export default async function handler(req) {
     return Response.json(serializeCrmConfig(integration));
   }
 
-  if (req.method === 'POST' && /\/crm-configs\/[^/]+\/test\/?$/.test(pathname) && crmConfigMatch) {
-    const platformId = decodeURIComponent(crmConfigMatch[1]);
+  if (req.method === 'POST' && /\/crm-configs\/[^/]+\/test\/?$/.test(pathname) && crmConfigMatchValue) {
+    const platformId = decodeURIComponent(crmConfigMatchValue[1]);
     const body = await req.json();
     const credentials = body.config || {};
     const hasCredential = Object.values(credentials).some((value) => String(value || '').trim());
@@ -129,7 +176,9 @@ export default async function handler(req) {
       orderBy: { name: 'asc' }
     });
     
-    return Response.json(integrations);
+    // Sanitizar credenciais antes de retornar
+    const sanitized = integrations.map(sanitizeIntegrationConfig);
+    return Response.json(sanitized);
   }
 
   if (req.method === 'POST') {
@@ -146,7 +195,7 @@ export default async function handler(req) {
       }
     });
     
-    return Response.json(integration);
+    return Response.json(sanitizeIntegrationConfig(integration));
   }
 
   if (req.method === 'PUT') {
@@ -164,7 +213,7 @@ export default async function handler(req) {
       }
     });
     
-    return Response.json(integration);
+    return Response.json(sanitizeIntegrationConfig(integration));
   }
 
   if (req.method === 'DELETE') {

@@ -1,0 +1,130 @@
+import { prisma } from '../lib/prisma.js';
+import { getTenantCompanyId } from '../lib/tenantScope.js';
+
+const normalizeRole = (user = {}) =>
+  String(user?.actualRole || user?.role || '').trim().toUpperCase();
+
+export default async function handler(req) {
+  if (req.method === 'GET') {
+    const { active, country } = req.query || {};
+    
+    const where = {};
+    if (active !== undefined) where.isActive = active === 'true';
+    if (country) where.country = country;
+
+    // M03: Regiões são globais, mas filtrar users/companies do tenant
+    const isMasterUser = normalizeRole(req.user) === 'MASTER';
+    const tenantId = getTenantCompanyId(req.user);
+    
+    const userWhere = !isMasterUser && tenantId ? { tenantCompanyId: tenantId } : {};
+    const companyWhere = !isMasterUser && tenantId ? { tenantCompanyId: tenantId } : {};
+
+    const regions = await prisma.region.findMany({
+      where,
+      include: {
+        users: {
+          where: userWhere,
+          select: { id: true, name: true }
+        },
+        companies: {
+          where: companyWhere,
+          select: { id: true, name: true, status: true }
+        },
+        _count: {
+          select: {
+            users: !isMasterUser && tenantId ? { where: userWhere } : true,
+            companies: !isMasterUser && tenantId ? { where: companyWhere } : true,
+            priceTables: true
+          }
+        }
+      },
+      orderBy: { name: 'asc' }
+    });
+    
+    return Response.json(regions);
+  }
+
+  if (req.method === 'POST') {
+    const body = await req.json();
+    
+    // M03: Apenas MASTER/ADMIN podem criar regiões (são globais)
+    const role = normalizeRole(req.user);
+    if (role !== 'MASTER' && role !== 'ADMIN') {
+      return Response.json({ error: 'Acesso negado: apenas administradores podem criar regiões' }, { status: 403 });
+    }
+    
+    const region = await prisma.region.create({
+      data: {
+        name: body.name,
+        code: body.code,
+        country: body.country || 'Brasil',
+        state: body.state,
+        city: body.city,
+        isActive: body.isActive !== undefined ? body.isActive : true
+      }
+    });
+    
+    return Response.json(region);
+  }
+
+  if (req.method === 'PUT') {
+    const body = await req.json();
+    
+    // M03: Apenas MASTER/ADMIN podem editar regiões
+    const role = normalizeRole(req.user);
+    if (role !== 'MASTER' && role !== 'ADMIN') {
+      return Response.json({ error: 'Acesso negado: apenas administradores podem editar regiões' }, { status: 403 });
+    }
+    
+    const region = await prisma.region.update({
+      where: { id: body.id },
+      data: {
+        name: body.name,
+        code: body.code,
+        country: body.country,
+        state: body.state,
+        city: body.city,
+        isActive: body.isActive
+      }
+    });
+    
+    return Response.json(region);
+  }
+
+  if (req.method === 'DELETE') {
+    const { id } = req.query || {};
+    
+    // M03: Apenas MASTER/ADMIN podem deletar regiões
+    const role = normalizeRole(req.user);
+    if (role !== 'MASTER' && role !== 'ADMIN') {
+      return Response.json({ error: 'Acesso negado: apenas administradores podem excluir regiões' }, { status: 403 });
+    }
+    
+    // Verificar se há usuários ou empresas vinculadas
+    const region = await prisma.region.findUnique({
+      where: { id },
+      include: {
+        _count: {
+          select: {
+            users: true,
+            companies: true
+          }
+        }
+      }
+    });
+    
+    if (region && (region._count.users > 0 || region._count.companies > 0)) {
+      return Response.json({ 
+        error: 'Cannot delete region with associated users or companies' 
+      }, { status: 400 });
+    }
+    
+    await prisma.region.delete({
+      where: { id }
+    });
+    
+    return Response.json({ success: true });
+  }
+
+  return new Response('Method not allowed', { status: 405 });
+}
